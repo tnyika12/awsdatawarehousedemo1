@@ -1,0 +1,195 @@
+version: "1.0"
+database: analytics
+description: >
+  Curated semantic layer for the Nexus retail warehouse. The NL2SQL assistant
+  may only reference tables, columns, and metrics declared here. Column-level
+  PII flags drive masking and model-context exclusion.
+
+tables:
+  fact_sales:
+    description: One row per sales order line. Excludes no records; filter order_status <> 'cancelled' for realized revenue.
+    grain: order line
+    synonyms: [sales, revenue, orders, line items]
+    columns:
+      order_item_id: { type: string, description: Unique order line identifier, pii: false }
+      order_id: { type: string, description: Order header identifier, pii: false }
+      customer_sk: { type: string, description: Customer dimension surrogate key, pii: false }
+      product_sk: { type: string, description: Product dimension surrogate key, pii: false }
+      store_sk: { type: string, description: Store dimension surrogate key, pii: false }
+      date_sk: { type: integer, description: Date dimension key in YYYYMMDD form, pii: false }
+      order_date: { type: date, description: Date the order was placed, pii: false }
+      channel: { type: string, description: "Sales channel: web, store, or marketplace", pii: false }
+      order_status: { type: string, description: "Order status: completed, shipped, processing, cancelled, returned", pii: false }
+      product_id: { type: string, description: Natural product identifier, pii: false }
+      quantity: { type: integer, description: Units sold on the line, pii: false }
+      unit_price: { type: decimal, description: Selling price per unit before line discount, pii: false }
+      discount_amount: { type: decimal, description: Line-level discount amount, pii: false }
+      line_total: { type: decimal, description: Net line revenue after discount, pii: false }
+      gross_margin: { type: decimal, description: Line revenue minus product unit cost times quantity, pii: false }
+
+  fact_returns:
+    description: One row per returned order line.
+    grain: return line
+    synonyms: [returns, refunds]
+    columns:
+      return_id: { type: string, description: Return identifier, pii: false }
+      order_id: { type: string, description: Original order identifier, pii: false }
+      order_item_id: { type: string, description: Original order line identifier, pii: false }
+      customer_sk: { type: string, description: Customer dimension surrogate key, pii: false }
+      product_sk: { type: string, description: Product dimension surrogate key, pii: false }
+      date_sk: { type: integer, description: Return date dimension key, pii: false }
+      return_date: { type: date, description: Date the return was recorded, pii: false }
+      reason_code: { type: string, description: "Return reason: size, damaged, not_as_described, changed_mind, late_delivery", pii: false }
+      quantity_returned: { type: integer, description: Units returned, pii: false }
+      refund_amount: { type: decimal, description: Refunded amount, pii: false }
+      status: { type: string, description: "Return status: approved, refunded, pending, rejected", pii: false }
+
+  dim_customer:
+    description: Customer dimension with SCD Type 2 history. Join facts on customer_sk for the version valid at order time.
+    grain: customer version
+    synonyms: [customers, clients, loyalty]
+    columns:
+      customer_sk: { type: string, description: Customer version surrogate key, pii: false }
+      customer_id: { type: string, description: Natural customer identifier, pii: false }
+      email: { type: string, description: Customer email address, pii: true }
+      first_name: { type: string, description: Customer first name, pii: true }
+      last_name: { type: string, description: Customer last name, pii: true }
+      loyalty_tier: { type: string, description: "Loyalty tier: Bronze, Silver, Gold, Platinum", pii: false }
+      city: { type: string, description: Customer city, pii: false }
+      state: { type: string, description: Two-letter US state code, pii: false }
+      postal_code: { type: string, description: Customer postal code, pii: true }
+      marketing_opt_in: { type: boolean, description: Whether the customer opted into marketing, pii: false }
+      signup_date: { type: date, description: Customer signup date, pii: false }
+      valid_from: { type: date, description: Start date of this SCD2 version, pii: false }
+      valid_to: { type: date, description: End date of this SCD2 version; null for current, pii: false }
+      is_current: { type: boolean, description: Whether this is the current version, pii: false }
+
+  dim_product:
+    description: Product dimension with SCD Type 2 price and active-status history.
+    grain: product version
+    synonyms: [products, catalog, items, sku]
+    columns:
+      product_sk: { type: string, description: Product version surrogate key, pii: false }
+      product_id: { type: string, description: Natural product identifier, pii: false }
+      sku: { type: string, description: Stock keeping unit, pii: false }
+      product_name: { type: string, description: Product display name, pii: false }
+      category: { type: string, description: Product category, pii: false }
+      subcategory: { type: string, description: Product subcategory, pii: false }
+      brand: { type: string, description: Product brand, pii: false }
+      unit_cost: { type: decimal, description: Product unit cost, pii: false }
+      list_price: { type: decimal, description: Product list price, pii: false }
+      is_active: { type: boolean, description: Whether the product is active, pii: false }
+      valid_from: { type: date, description: Start date of this SCD2 version, pii: false }
+      valid_to: { type: date, description: End date of this SCD2 version, pii: false }
+      is_current: { type: boolean, description: Whether this is the current version, pii: false }
+
+  dim_store:
+    description: Physical and online store reference data.
+    grain: store
+    synonyms: [stores, locations, regions]
+    columns:
+      store_sk: { type: string, description: Store surrogate key, pii: false }
+      store_id: { type: string, description: Natural store identifier, pii: false }
+      store_name: { type: string, description: Store name, pii: false }
+      region: { type: string, description: "US region: Northeast, Southeast, Midwest, Southwest, West", pii: false }
+      city: { type: string, description: Store city, pii: false }
+      state: { type: string, description: Store state, pii: false }
+      country: { type: string, description: Store country, pii: false }
+      store_type: { type: string, description: "Store type: flagship, standard, outlet", pii: false }
+      square_feet: { type: integer, description: Selling square footage, pii: false }
+      opened_date: { type: date, description: Store opening date, pii: false }
+
+  dim_date:
+    description: Calendar dimension covering every order and return date.
+    grain: date
+    synonyms: [calendar, dates]
+    columns:
+      date_sk: { type: integer, description: Date key in YYYYMMDD form, pii: false }
+      date: { type: date, description: Calendar date, pii: false }
+      year: { type: integer, description: Calendar year, pii: false }
+      quarter: { type: integer, description: Calendar quarter, pii: false }
+      month: { type: integer, description: Calendar month number, pii: false }
+      month_name: { type: string, description: Month name, pii: false }
+      week_of_year: { type: integer, description: ISO week number, pii: false }
+      day_of_week: { type: integer, description: Day of week (1=Sunday), pii: false }
+      day_name: { type: string, description: Day name, pii: false }
+      is_weekend: { type: boolean, description: Weekend flag, pii: false }
+
+relationships:
+  - from_table: fact_sales
+    from_column: customer_sk
+    to_table: dim_customer
+    to_column: customer_sk
+    cardinality: many_to_one
+  - from_table: fact_sales
+    from_column: product_sk
+    to_table: dim_product
+    to_column: product_sk
+    cardinality: many_to_one
+  - from_table: fact_sales
+    from_column: store_sk
+    to_table: dim_store
+    to_column: store_sk
+    cardinality: many_to_one
+  - from_table: fact_sales
+    from_column: date_sk
+    to_table: dim_date
+    to_column: date_sk
+    cardinality: many_to_one
+  - from_table: fact_returns
+    from_column: product_sk
+    to_table: dim_product
+    to_column: product_sk
+    cardinality: many_to_one
+  - from_table: fact_returns
+    from_column: customer_sk
+    to_table: dim_customer
+    to_column: customer_sk
+    cardinality: many_to_one
+
+metrics:
+  revenue:
+    description: Net revenue after line discounts, excluding cancelled orders.
+    expression: "SUM(fact_sales.line_total)"
+    filters: ["fact_sales.order_status <> 'cancelled'"]
+    format: currency
+  gross_margin:
+    description: Revenue minus product cost, excluding cancelled orders.
+    expression: "SUM(fact_sales.gross_margin)"
+    filters: ["fact_sales.order_status <> 'cancelled'"]
+    format: currency
+  gross_margin_pct:
+    description: Gross margin divided by revenue.
+    expression: "SUM(fact_sales.gross_margin) / NULLIF(SUM(fact_sales.line_total), 0)"
+    format: percent
+  orders:
+    description: Distinct order count, excluding cancelled orders.
+    expression: "COUNT(DISTINCT fact_sales.order_id)"
+    filters: ["fact_sales.order_status <> 'cancelled'"]
+    format: integer
+  units:
+    description: Units sold, excluding cancelled orders.
+    expression: "SUM(fact_sales.quantity)"
+    filters: ["fact_sales.order_status <> 'cancelled'"]
+    format: integer
+  average_order_value:
+    description: Revenue divided by distinct orders.
+    expression: "SUM(fact_sales.line_total) / NULLIF(COUNT(DISTINCT fact_sales.order_id), 0)"
+    filters: ["fact_sales.order_status <> 'cancelled'"]
+    format: currency
+  refund_amount:
+    description: Total refunded amount from returns.
+    expression: "SUM(fact_returns.refund_amount)"
+    format: currency
+  return_rate:
+    description: Refund amount divided by net revenue.
+    expression: "SUM(fact_returns.refund_amount) / NULLIF(SUM(fact_sales.line_total), 0)"
+    format: percent
+
+glossary:
+  revenue: "Net merchandise revenue after discounts, excluding cancelled orders."
+  margin: "Revenue minus product unit cost; excludes operating expenses."
+  AOV: "Average order value: revenue divided by distinct orders."
+  active_customer: "A customer with at least one non-cancelled order in the last 90 days."
+  churn: "No non-cancelled order in the last 180 days."
+  region: "One of five US sales regions in dim_store."
