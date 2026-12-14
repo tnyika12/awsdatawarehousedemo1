@@ -1,23 +1,66 @@
-# Monitoring and Observability
+# Monitoring and observability
 
-Monitoring is defined as code alongside the infrastructure it observes. This directory holds CloudWatch dashboard bodies, metric math definitions, alarm specifications, and log metric filters that are deployed by the `cloudwatch` Terraform module.
+Monitoring is defined as code alongside the infrastructure it observes. The
+`cloudwatch` Terraform module creates encrypted log groups, metric alarms, an
+SNS alert topic, a platform dashboard, and a monthly AWS Budget. Alarm
+definitions live in each environment's `locals.tf`; this directory documents the
+operational contract and provides incident runbooks.
 
-## Signals
+## Signal flow
 
-| Domain | Metrics | Source | Alarm |
-| --- | --- | --- | --- |
-| Ingestion | Files received, validation failures, duplicate idempotency keys | Lambda custom metrics | Failure rate > 2% for 10 min |
-| Pipelines | Executions started/succeeded/failed, duration, retries | Step Functions | Any failed execution |
-| Glue | Job success, DPU-seconds, skew, shuffle spill | Glue metrics | Job failure or runtime > 2× baseline |
-| Data quality | Rules passed/failed by severity, quarantined rows | Custom `Nexus/DataQuality` | Critical failure > 0 |
-| Redshift | Query duration p95, queue time, RPU usage, aborted queries | Redshift Serverless | p95 > 30 s or aborted > 5 |
-| API | Request rate, 4xx/5xx, p95 latency | FastAPI + ALB/API Gateway | 5xx > 1% for 5 min |
-| AI | Bedrock latency, input/output tokens, guardrail interventions | Custom `Nexus/AI` | Token spend > daily budget |
-| Cost | Estimated charges, Bedrock spend, RPU hours | AWS Budgets + Cost Explorer | 80% and 100% of budget |
+```text
+Lambda / Glue / Step Functions / Redshift / API / AI
+        │
+        ├── native AWS metrics ───────────────┐
+        ├── EMF structured stdout ── CloudWatch Logs ── metric extraction
+        └── custom PutMetricData (DQ job) ────┤
+                                              ▼
+                                  CloudWatch alarms + dashboard
+                                              │
+                                              ▼
+                                    SNS alert topic → email/on-call
+```
+
+The API emits EMF documents in `Nexus/API`; the AI audit logger emits EMF in
+`Nexus/AI`. EMF avoids a synchronous `PutMetricData` call on the request path.
+The Glue data-quality job publishes `Nexus/DataQuality` metrics directly.
+
+## Alarm catalog
+
+The authoritative thresholds are in `infrastructure/terraform/environments/<env>/locals.tf`.
+The table below mirrors the development configuration.
+
+| Alarm | Namespace / metric | Threshold | Meaning | First response |
+| --- | --- | --- | --- | --- |
+| `ingestion-dlq-depth` | `AWS/SQS ApproximateNumberOfMessagesVisible` | > 0 for 5 min | Events exhausted Lambda retries | Inspect DLQ, replay after fixing root cause |
+| `pipeline-dlq-depth` | `AWS/SQS ApproximateNumberOfMessagesVisible` | > 0 for 5 min | Async pipeline events failed | Inspect message, repair, replay |
+| `ingestion-lambda-errors` | `AWS/Lambda Errors` | > 2 in 5 min | Contract, S3, or Step Functions failures | Read structured Lambda logs, check contract version |
+| `pipeline-failures` | `AWS/States ExecutionsFailed` | > 0 in 5 min | A Glue stage failed | Open execution history, identify failed state |
+| `glue-failed-tasks` | `Glue glue.driver.aggregate.numFailedTasks` | > 0 in 5 min | Spark task failures or data skew | Check Glue logs, shuffle spill, input partitions |
+| `dq-critical-failures` | `Nexus/DataQuality CriticalFailures` | > 0 in 5 min | A critical rule failed | Quarantine batch, inspect DQ report, do not publish Gold |
+| `redshift-query-duration` | `AWS/Redshift-Serverless QueryDuration` | > 30 s average for 15 min | Warehouse performance regression | Check queue, RPU capacity, distribution keys, vacuum |
+| `api-5xx-errors` | `Nexus/API ErrorCount` | > 1 in 5 min | API defects or dependency outage | Check API logs, Bedrock/Redshift health, roll back if needed |
+| `api-latency` | `Nexus/API LatencyMs` | > 2 s average for 15 min | Slow queries or AI calls | Inspect p95 by route, check downstream latency |
+| `ai-errors` | `Nexus/AI AIErrors` | > 1 in 5 min | Bedrock throttling, guardrail blocks, or bad SQL | Check model access, token quotas, audit table |
+| `ai-latency` | `Nexus/AI AILatencyMs` | > 15 s average for 15 min | Model or retrieval slowdown | Check Bedrock latency and Knowledge Base status |
+| Monthly budget | AWS Budgets | 80% and 100% of `monthly_budget_usd` | Cost anomaly | Review Cost Explorer, pause non-critical jobs |
 
 ## Dashboards
 
-- `nexus-<env>-platform` — pipeline health, data quality, warehouse performance, API and AI latency.
-- `nexus-<env>-cost` — daily spend by service, Bedrock tokens, Redshift RPU hours.
+`nexus-<env>-platform` includes widgets for Lambda errors, Step Functions
+failures, Glue failed tasks, Redshift capacity and query duration, API 5xx and
+latency, Bedrock invocations and token usage, data-quality failures, and an
+alarm-status widget. The dashboard body is generated by the `cloudwatch` module
+so environment substitutions cannot drift.
 
-Dashboard JSON is generated from templates with environment substitutions to avoid drift between environments.
+## Logs
+
+All log groups are encrypted with the environment's CloudWatch Logs KMS key and
+retain data for `log_retention_days` (30 days in development). The API and AI
+services log structured JSON; question text is hashed in audit records rather
+than stored verbatim. Redshift audit logs are enabled by the Redshift module.
+
+## Runbooks
+
+See [runbooks.md](runbooks.md) for detailed triage and recovery procedures,
+including DLQ replay, failed pipeline recovery, and AI incident handling.

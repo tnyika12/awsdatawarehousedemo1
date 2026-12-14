@@ -7,13 +7,13 @@ This directory is the single source of truth for how Nexus AI Data Warehouse is 
 | 01 | [Business problem](01-business-problem.md) | Product, stakeholders | Complete |
 | 02 | [Architecture](02-architecture.md) | Architects, engineers | Complete |
 | 03 | [Data flow](03-data-flow.md) | Data engineers, analysts | Complete |
-| 04 | [Warehouse design](04-warehouse-design.md) | Analytics engineers | Phase 5 |
-| 05 | [AI architecture](05-ai-architecture.md) | AI/ML engineers, security | Phase 6–7 |
-| — | [Security](security.md) | Security, platform | Phase 2–10 |
-| — | [Deployment](deployment.md) | DevOps, platform | Phase 2–10 |
-| — | [Testing](testing.md) | All engineers | Phase 10 |
-| — | [Cost](cost.md) | Finance, platform | Phase 10 |
-| — | [Operations](operations.md) | On-call, SRE | Phase 10 |
+| 04 | [Warehouse design](04-warehouse-design.md) | Analytics engineers | Complete |
+| 05 | [AI architecture](05-ai-architecture.md) | AI/ML engineers, security | Complete |
+| — | [Security](security.md) | Security, platform | Complete (local validation) |
+| — | [Deployment](deployment.md) | DevOps, platform | Complete (no live deploy) |
+| — | [Testing](testing.md) | All engineers | Complete |
+| — | [Cost](cost.md) | Finance, platform | Complete |
+| — | [Operations](operations.md) | On-call, SRE | Complete |
 | — | [Roadmap](roadmap.md) | Everyone | Living |
 | — | [Phase log](PHASES.md) | Reviewers | Living |
 

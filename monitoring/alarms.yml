@@ -1,0 +1,98 @@
+version: "1.0"
+description: >
+  Human-readable mirror of the CloudWatch alarms defined in Terraform. The
+  Terraform locals are authoritative; CI validates that each documented alarm
+  key exists in every environment.
+
+alarms:
+  ingestion_dlq_depth:
+    namespace: AWS/SQS
+    metric: ApproximateNumberOfMessagesVisible
+    statistic: Maximum
+    threshold: 0
+    comparison: GreaterThanThreshold
+    period_seconds: 300
+    runbook: ingestion-dlq-depth
+  pipeline_dlq_depth:
+    namespace: AWS/SQS
+    metric: ApproximateNumberOfMessagesVisible
+    statistic: Maximum
+    threshold: 0
+    comparison: GreaterThanThreshold
+    period_seconds: 300
+    runbook: pipeline-dlq-depth
+  ingestion_lambda_errors:
+    namespace: AWS/Lambda
+    metric: Errors
+    statistic: Sum
+    threshold: 2
+    comparison: GreaterThanThreshold
+    period_seconds: 300
+    runbook: ingestion-dlq-depth
+  pipeline_failures:
+    namespace: AWS/States
+    metric: ExecutionsFailed
+    statistic: Sum
+    threshold: 0
+    comparison: GreaterThanThreshold
+    period_seconds: 300
+    runbook: failed-medallion-execution
+  glue_failed_tasks:
+    namespace: Glue
+    metric: glue.driver.aggregate.numFailedTasks
+    statistic: Sum
+    threshold: 0
+    comparison: GreaterThanThreshold
+    period_seconds: 300
+    runbook: failed-medallion-execution
+  dq_critical_failures:
+    namespace: Nexus/DataQuality
+    metric: CriticalFailures
+    statistic: Sum
+    threshold: 0
+    comparison: GreaterThanThreshold
+    period_seconds: 300
+    runbook: critical-data-quality-failure
+  redshift_query_duration:
+    namespace: AWS/Redshift-Serverless
+    metric: QueryDuration
+    statistic: Average
+    threshold: 30000000
+    comparison: GreaterThanThreshold
+    period_seconds: 300
+    evaluation_periods: 3
+    runbook: redshift-performance-regression
+  api_5xx_errors:
+    namespace: Nexus/API
+    metric: ErrorCount
+    statistic: Sum
+    threshold: 1
+    comparison: GreaterThanThreshold
+    period_seconds: 300
+    runbook: api-5xx-or-latency
+  api_latency:
+    namespace: Nexus/API
+    metric: LatencyMs
+    statistic: Average
+    threshold: 2000
+    comparison: GreaterThanThreshold
+    period_seconds: 300
+    evaluation_periods: 3
+    runbook: api-5xx-or-latency
+  ai_errors:
+    namespace: Nexus/AI
+    metric: AIErrors
+    statistic: Sum
+    threshold: 1
+    comparison: GreaterThanThreshold
+    period_seconds: 300
+    runbook: ai-incident
+  ai_latency:
+    namespace: Nexus/AI
+    metric: AILatencyMs
+    statistic: Average
+    threshold: 15000
+    comparison: GreaterThanThreshold
+    period_seconds: 300
+    evaluation_periods: 3
+    runbook: ai-incident
