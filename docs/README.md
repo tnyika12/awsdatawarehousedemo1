@@ -14,6 +14,7 @@ This directory is the single source of truth for how Nexus AI Data Warehouse is 
 | — | [Testing](testing.md) | All engineers | Complete |
 | — | [Cost](cost.md) | Finance, platform | Complete |
 | — | [Operations](operations.md) | On-call, SRE | Complete |
+| — | [CI workflow templates](ci-workflows/README.md) | DevOps | Ready to activate |
 | — | [Roadmap](roadmap.md) | Everyone | Living |
 | — | [Phase log](PHASES.md) | Reviewers | Living |
 

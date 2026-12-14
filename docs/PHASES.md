@@ -225,8 +225,8 @@ No live `terraform apply` was run: no AWS account credentials are configured in 
 
 **Delivered**
 
-- `ci.yml` runs Ruff, mypy, pytest with coverage, AI evaluation, Terraform format and validate, frontend lint/build, npm audit, Bandit, pip-audit, and gitleaks.
-- `cd.yml` uses GitHub OIDC, protected environments, remote-state configuration from repository secrets, and a deploy switch that defaults to disabled.
+- `docs/ci-workflows/ci.yml` runs Ruff, mypy, pytest with coverage, AI evaluation, Terraform format and validate, frontend lint/build, npm audit, Bandit, pip-audit, and gitleaks.
+- `docs/ci-workflows/cd.yml` uses GitHub OIDC, protected environments, remote-state configuration from repository secrets, and a deploy switch that defaults to disabled.
 - CloudWatch alarms and dashboard definitions for pipeline failures, Glue errors, DQ critical failures, Redshift duration, API 5xx and latency, and AI errors and latency.
 - Operations runbooks, alarm catalog, cost model, deployment guide, security controls, and testing methodology.
 
@@ -243,6 +243,6 @@ No live `terraform apply` was run: no AWS account credentials are configured in 
 **Outstanding items**
 
 - No live AWS deployment has been performed. Terraform validate proves configuration syntax and provider schema compatibility, not runtime behaviour.
-- CI workflows have not executed on GitHub yet; their first run happens on push.
+- The GitHub App used to build this repository cannot create files under `.github/workflows`, so the workflows are committed as installable templates in `docs/ci-workflows/`. After copying them into place with a credential that has workflow permission, the first CI run happens on push.
 - Frontend component rendering tests are not included; the frontend is validated by TypeScript compilation, ESLint, and a production build.
 - QuickSight is documented as the serving layer but no QuickSight account-level resources are provisioned, because that requires account-level subscription and licensing.

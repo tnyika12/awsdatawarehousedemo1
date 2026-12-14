@@ -2,9 +2,8 @@
 
 **An enterprise-grade, AI-native data warehouse on AWS — Medallion lakehouse, Redshift Serverless, and a governed natural-language analytics assistant.**
 
-[![CI](https://github.com/tnyika12/nexus-ai-data-warehouse/actions/workflows/ci.yml/badge.svg)](https://github.com/tnyika12/nexus-ai-data-warehouse/actions/workflows/ci.yml)
-[![Terraform](https://img.shields.io/badge/IaC-Terraform%201.6%2B-7B42BC?logo=terraform)](infrastructure/terraform)
-[![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python)](data-engineering)
+[![Terraform](https://img.shields.io/badge/IaC-Terraform%201.9%2B-7B42BC?logo=terraform)](infrastructure/terraform)
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python)](data-engineering)
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react)](application/frontend)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -77,7 +76,7 @@ Detailed views: [platform architecture](architecture/diagrams/architecture.png) 
 - **RAG** — Bedrock Knowledge Base over metric definitions, business glossary, and operating policies, with citations returned to the user.
 - **ML** — reproducible SageMaker training scripts for revenue forecasting (gradient boosting / linear baselines), customer segmentation (KMeans), and anomaly detection (Isolation Forest), with evaluation metrics and batch inference.
 - **Observability** — CloudWatch dashboards for pipeline health, data quality, Redshift performance, API latency, Bedrock token usage, and estimated spend.
-- **CI/CD** — GitHub Actions for lint, unit/integration tests, Terraform validation, security scanning, frontend builds, and OIDC-based deployments with manual production approval.
+- **CI/CD** — GitHub Actions definitions for lint, tests, Terraform validation, security scanning, frontend builds, and OIDC deployments with manual approval. The definitions live in [`docs/ci-workflows/`](docs/ci-workflows/README.md) until a credential with workflow permission activates them under `.github/workflows/`.
 
 ## Data layers
 
@@ -132,18 +131,18 @@ nexus-ai-data-warehouse/
 │   ├── orchestration/         # Step Functions ASL and EventBridge rules
 │   └── warehouse/             # Redshift DDL, SCD procedures, analytical queries
 ├── ai/
-│   ├── natural-language-to-sql/# Schema retrieval, prompting, SQL guard, execution
+│   ├── nl2sql/                # Schema retrieval, prompting, SQL guard, execution
 │   ├── rag/                   # Knowledge-base ingestion and retrieval
-│   ├── embeddings/            # Embedding generation utilities
-│   └── predictive-analytics/  # SageMaker training and inference code
+│   └── embeddings/            # Embedding generation utilities
+├── ml/                        # SageMaker training, evaluation, and inference
 ├── application/
 │   ├── backend/               # FastAPI service
 │   └── frontend/              # React + TypeScript + Tailwind dashboard
 ├── monitoring/                # CloudWatch dashboards, alarms, log metric filters
 ├── tests/                     # Cross-cutting integration and end-to-end tests
 ├── scripts/                   # Bootstrap, synthetic data, deployment helpers
-├── docs/                      # Business, architecture, security, operations, cost
-└── .github/                   # CI/CD workflows, issue and PR templates
+├── docs/                      # Architecture, security, operations, cost, CI templates
+└── .github/                   # Issue and pull-request templates
 ```
 
 ## Technology stack
@@ -152,13 +151,13 @@ nexus-ai-data-warehouse/
 | --- | --- |
 | Storage | Amazon S3, Apache Iceberg, AWS Glue Data Catalog, Amazon DynamoDB |
 | Warehouse | Amazon Redshift Serverless, Redshift Spectrum, SQL |
-| Processing | AWS Glue (PySpark), AWS Lambda (Python 3.11), Amazon Kinesis, Step Functions, EventBridge, SQS |
+| Processing | AWS Glue (PySpark), AWS Lambda (Python 3.12), Amazon Kinesis, Step Functions, EventBridge, SQS |
 | AI | Amazon Bedrock (Claude / Titan embeddings), Bedrock Knowledge Bases, OpenSearch Serverless, Amazon SageMaker |
 | Application | FastAPI, Pydantic v2, boto3, React 18, TypeScript, Vite, Tailwind CSS, Recharts |
 | Identity | Amazon Cognito (OIDC / JWT) |
 | Security | IAM, KMS, Secrets Manager, Lake Formation, CloudTrail, VPC endpoints |
 | Observability | CloudWatch (metrics, logs, dashboards, alarms), EMF custom metrics |
-| IaC / DevOps | Terraform 1.6+, GitHub Actions, pytest, Ruff, mypy, ESLint, Prettier |
+| IaC / DevOps | Terraform 1.9+, GitHub Actions, pytest, Ruff, mypy, ESLint |
 
 ## Quick start
 

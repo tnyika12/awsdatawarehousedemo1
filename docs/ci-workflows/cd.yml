@@ -1,0 +1,110 @@
+name: CD
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        type: choice
+        options: [dev, staging, prod]
+      apply:
+        description: Apply the reviewed Terraform plan
+        required: true
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - "infrastructure/**"
+      - "data-engineering/**"
+      - "ai/**"
+      - "application/**"
+      - ".github/workflows/cd.yml"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: cd-${{ github.event.inputs.environment || 'dev' }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  TF_IN_AUTOMATION: "true"
+
+jobs:
+  plan:
+    name: Plan ${{ github.event.inputs.environment || 'dev' }}
+    if: vars.AWS_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'dev' }}
+    defaults:
+      run:
+        working-directory: infrastructure/terraform/environments/${{ github.event.inputs.environment || 'dev' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: nexus-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Terraform init
+        run: |
+          terraform init -input=false -no-color \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="key=nexus/${{ github.event.inputs.environment || 'dev' }}/terraform.tfstate" \
+            -backend-config="region=${{ env.AWS_REGION }}" \
+            -backend-config="dynamodb_table=${{ secrets.TF_LOCK_TABLE }}"
+      - name: Terraform plan
+        run: terraform plan -input=false -no-color -out=tfplan
+      - name: Upload plan
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-${{ github.event.inputs.environment || 'dev' }}
+          path: infrastructure/terraform/environments/${{ github.event.inputs.environment || 'dev' }}/tfplan
+          retention-days: 7
+
+  apply:
+    name: Apply ${{ github.event.inputs.environment || 'dev' }}
+    needs: plan
+    if: vars.AWS_DEPLOY_ENABLED == 'true' && github.event.inputs.apply == 'true'
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'dev' }}
+    defaults:
+      run:
+        working-directory: infrastructure/terraform/environments/${{ github.event.inputs.environment || 'dev' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: nexus-apply-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Download plan
+        uses: actions/download-artifact@v4
+        with:
+          name: tfplan-${{ github.event.inputs.environment || 'dev' }}
+          path: infrastructure/terraform/environments/${{ github.event.inputs.environment || 'dev' }}
+      - name: Terraform init
+        run: |
+          terraform init -input=false -no-color \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="key=nexus/${{ github.event.inputs.environment || 'dev' }}/terraform.tfstate" \
+            -backend-config="region=${{ env.AWS_REGION }}" \
+            -backend-config="dynamodb_table=${{ secrets.TF_LOCK_TABLE }}"
+      - name: Terraform apply
+        run: terraform apply -input=false -no-color tfplan
+      - name: Build and upload artifacts
+        run: |
+          python -m pip install -r ../../../../requirements-dev.txt
+          python ../../../../scripts/build_artifacts.py --upload --bucket "$(terraform output -raw artifacts_bucket_name)"
