@@ -221,12 +221,12 @@ No live `terraform apply` was run: no AWS account credentials are configured in 
 
 ## Phase 10 — CI/CD, monitoring, testing, and production documentation
 
-**Status:** Complete — local validation only
+**Status:** Complete — local validation only; workflow activation pending permission
 
 **Delivered**
 
-- `docs/ci-workflows/ci.yml` runs Ruff, mypy, pytest with coverage, AI evaluation, Terraform format and validate, frontend lint/build, npm audit, Bandit, pip-audit, and gitleaks.
-- `docs/ci-workflows/cd.yml` uses GitHub OIDC, protected environments, remote-state configuration from repository secrets, and a deploy switch that defaults to disabled.
+- `docs/ci-workflows/ci.yml` defines Ruff, mypy, pytest with coverage, AI evaluation, Terraform format and validate, frontend lint/build, npm audit, Bandit, pip-audit, and gitleaks.
+- `docs/ci-workflows/cd.yml` defines GitHub OIDC, protected environments, remote-state configuration from repository secrets, and a deploy switch that defaults to disabled.
 - CloudWatch alarms and dashboard definitions for pipeline failures, Glue errors, DQ critical failures, Redshift duration, API 5xx and latency, and AI errors and latency.
 - Operations runbooks, alarm catalog, cost model, deployment guide, security controls, and testing methodology.
 
