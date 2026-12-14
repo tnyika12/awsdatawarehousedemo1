@@ -40,6 +40,8 @@ jobs:
         run: mypy data-engineering ai application/backend ml scripts --ignore-missing-imports
       - name: Unit tests with coverage
         run: pytest tests data-engineering application/backend ai -m "not integration" --cov --cov-report=term-missing --cov-report=xml
+      - name: Integration tests (moto)
+        run: pytest tests/integration -m integration -q
       - name: AI golden-case evaluation
         run: python -m ai.evaluation.evaluate --min-pass-rate 1.0 --json reports/ai_evaluation.json
       - name: Upload coverage

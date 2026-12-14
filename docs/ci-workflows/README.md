@@ -24,7 +24,8 @@ the OIDC role and remote-state secrets described in `docs/deployment.md`.
 
 ## What CI validates
 
-- Ruff, mypy, pytest with coverage, and the offline AI golden cases.
+- Ruff, mypy, unit tests with coverage, moto-backed integration tests, and the
+  offline AI golden cases.
 - Terraform formatting and validation for dev, staging, and prod.
 - Frontend ESLint and production build.
 - Bandit, pip-audit, npm audit, and gitleaks.
