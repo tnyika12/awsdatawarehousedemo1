@@ -1,0 +1,19 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nexus.example.com/contracts/stores/1.0.0",
+  "title": "Store reference",
+  "type": "object",
+  "required": ["store_id", "store_name", "region", "city", "state", "country", "store_type", "square_feet", "opened_date"],
+  "additionalProperties": true,
+  "properties": {
+    "store_id": { "type": "string", "pattern": "^STR-[0-9]{3}$" },
+    "store_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "region": { "type": "string", "enum": ["Northeast", "Southeast", "Midwest", "Southwest", "West"] },
+    "city": { "type": "string", "maxLength": 100 },
+    "state": { "type": "string", "maxLength": 2 },
+    "country": { "type": "string", "minLength": 2, "maxLength": 2 },
+    "store_type": { "type": "string", "enum": ["flagship", "standard", "outlet"] },
+    "square_feet": { "type": "integer", "minimum": 500 },
+    "opened_date": { "type": "string", "format": "date" }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nexus.example.com/contracts/payments/1.0.0",
+  "title": "Payment transaction",
+  "type": "object",
+  "required": ["payment_id", "order_id", "payment_date", "payment_method", "amount", "payment_status", "transaction_ref"],
+  "additionalProperties": true,
+  "properties": {
+    "payment_id": { "type": "string", "pattern": "^PAY-[0-9]{12}$" },
+    "order_id": { "type": "string", "pattern": "^ORD-[0-9]{6}-[0-9]{6}$" },
+    "payment_date": { "type": "string", "format": "date" },
+    "payment_method": { "type": "string", "enum": ["card", "paypal", "apple_pay", "gift_card", "bank_transfer"] },
+    "amount": { "type": "number", "minimum": 0 },
+    "payment_status": { "type": "string", "enum": ["captured", "pending", "failed", "refunded"] },
+    "transaction_ref": { "type": "string", "minLength": 8, "maxLength": 40 }
+  }
+}

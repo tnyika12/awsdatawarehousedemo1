@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nexus.example.com/contracts/products/1.0.0",
+  "title": "Product snapshot",
+  "description": "Monthly product information management snapshot with price and active-status history.",
+  "type": "object",
+  "required": [
+    "product_id", "sku", "product_name", "category", "subcategory",
+    "brand", "unit_cost", "list_price", "launch_date", "is_active", "snapshot_date"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "product_id": { "type": "string", "pattern": "^PRD-[0-9]{5}$" },
+    "sku": { "type": "string", "minLength": 3, "maxLength": 40 },
+    "product_name": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+    "subcategory": { "type": "string", "minLength": 1, "maxLength": 60 },
+    "brand": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "unit_cost": { "type": "number", "minimum": 0 },
+    "list_price": { "type": "number", "minimum": 0 },
+    "launch_date": { "type": "string", "format": "date" },
+    "is_active": { "type": "boolean" },
+    "snapshot_date": { "type": "string", "format": "date" }
+  }
+}

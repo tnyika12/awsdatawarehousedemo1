@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nexus.example.com/contracts/orders/1.0.0",
+  "title": "Sales order header",
+  "type": "object",
+  "required": [
+    "order_id", "customer_id", "store_id", "order_date", "order_status",
+    "channel", "currency", "subtotal", "tax_amount", "shipping_amount",
+    "discount_amount", "order_total", "payment_method", "updated_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "order_id": { "type": "string", "pattern": "^ORD-[0-9]{6}-[0-9]{6}$" },
+    "customer_id": { "type": "string", "pattern": "^CUS-[0-9]{7}$" },
+    "store_id": { "type": "string", "pattern": "^STR-[0-9]{3}$" },
+    "order_date": { "type": "string", "format": "date" },
+    "order_status": { "type": "string", "enum": ["completed", "shipped", "processing", "cancelled", "returned"] },
+    "channel": { "type": "string", "enum": ["web", "store", "marketplace"] },
+    "currency": { "type": "string", "enum": ["USD", "CAD", "GBP", "EUR"] },
+    "subtotal": { "type": "number", "minimum": 0 },
+    "tax_amount": { "type": "number", "minimum": 0 },
+    "shipping_amount": { "type": "number", "minimum": 0 },
+    "discount_amount": { "type": "number", "minimum": 0 },
+    "order_total": { "type": "number", "minimum": 0 },
+    "payment_method": { "type": "string", "enum": ["card", "paypal", "apple_pay", "gift_card", "bank_transfer"] },
+    "updated_at": { "type": "string", "format": "date-time" }
+  }
+}

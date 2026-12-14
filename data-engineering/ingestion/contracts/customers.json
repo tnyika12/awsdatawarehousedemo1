@@ -1,0 +1,29 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://nexus.example.com/contracts/customers/1.0.0",
+  "title": "Customer snapshot",
+  "description": "Monthly CRM customer snapshot. PII columns are classified and masked for non-privileged roles.",
+  "type": "object",
+  "required": [
+    "customer_id", "first_name", "last_name", "email", "loyalty_tier",
+    "signup_date", "country", "snapshot_date"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "customer_id": { "type": "string", "pattern": "^CUS-[0-9]{7}$" },
+    "first_name": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "last_name": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "email": { "type": "string", "format": "email", "maxLength": 254, "classification": "pii" },
+    "phone": { "type": "string", "maxLength": 20, "classification": "pii" },
+    "address_line1": { "type": "string", "maxLength": 200, "classification": "pii" },
+    "city": { "type": "string", "maxLength": 100 },
+    "state": { "type": "string", "maxLength": 2 },
+    "postal_code": { "type": "string", "maxLength": 10, "classification": "pii" },
+    "country": { "type": "string", "minLength": 2, "maxLength": 2 },
+    "loyalty_tier": { "type": "string", "enum": ["Bronze", "Silver", "Gold", "Platinum"] },
+    "signup_date": { "type": "string", "format": "date" },
+    "birth_date": { "type": "string", "format": "date", "classification": "pii" },
+    "marketing_opt_in": { "type": "boolean" },
+    "snapshot_date": { "type": "string", "format": "date" }
+  }
+}
