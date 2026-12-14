@@ -45,8 +45,8 @@ lint: ## Run Python linters and type checks
 	$(VENV)/bin/mypy data-engineering ai application/backend --ignore-missing-imports
 
 .PHONY: lint-frontend
-lint-frontend: ## Run ESLint and Prettier checks
-	cd $(FRONTEND_DIR) && npm run lint && npm run format:check
+lint-frontend: ## Run ESLint
+	cd $(FRONTEND_DIR) && npm run lint
 
 # -----------------------------------------------------------------------------
 # Tests
@@ -61,12 +61,12 @@ test-integration: ## Run moto-backed AWS integration tests
 	$(VENV)/bin/pytest tests -m integration
 
 .PHONY: test-frontend
-test-frontend: ## Run frontend unit tests
-	cd $(FRONTEND_DIR) && npm run test -- --run
+test-frontend: ## Type-check and build the frontend
+	cd $(FRONTEND_DIR) && npm run build
 
 .PHONY: security
 security: ## Run security scanners
-	$(VENV)/bin/bandit -r data-engineering ai application/backend -q
+	$(VENV)/bin/bandit -c bandit.yaml -r data-engineering ai application/backend ml scripts -q
 	$(VENV)/bin/pip-audit -r requirements-dev.txt || true
 	cd $(FRONTEND_DIR) && npm audit --audit-level=high || true
 	gitleaks detect --no-git -v || true

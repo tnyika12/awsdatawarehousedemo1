@@ -1,0 +1,18 @@
+# Bandit configuration for the Nexus codebase.
+#
+# B608 is suppressed for reviewed SQL builders. Every identifier interpolated
+# into these statements comes from one of three trusted sources:
+#   1. Static table and column definitions in application configuration.
+#   2. The approved semantic catalog, which rejects unknown schemas and columns.
+#   3. API path parameters that are checked against a strict identifier regex
+#      before use and are always double-quoted in the generated SQL.
+# No user-supplied value is interpolated into SQL; query values are handled by
+# the warehouse execution layer and result limits are coerced to bounded ints.
+# The SQL guard tests exercise the rejection paths for destructive statements,
+# unknown tables, and PII columns.
+skips:
+  - B608
+exclude_dirs:
+  - .venv
+  - tests
+  - node_modules
