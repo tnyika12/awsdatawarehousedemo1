@@ -1,0 +1,40 @@
+sequenceDiagram
+  autonumber
+  actor User
+  participant UI as React dashboard
+  participant API as FastAPI
+  participant AUTH as Cognito / JWT
+  participant ORC as Assistant orchestrator
+  participant CAT as Schema catalog
+  participant RAG as Bedrock Knowledge Base
+  participant LLM as Amazon Bedrock
+  participant GUARD as SQL guard (sqlglot)
+  participant RS as Redshift Serverless
+  participant AUD as DynamoDB audit log
+
+  User->>UI: Ask "Which regions have declining sales?"
+  UI->>API: POST /api/v1/assistant/query
+  API->>AUTH: Validate JWT and resolve role
+  AUTH-->>API: Claims and group
+  API->>ORC: question + user context
+  ORC->>CAT: Retrieve allowed tables, columns, metrics
+  CAT-->>ORC: Curated semantic context
+  ORC->>RAG: Retrieve glossary and metric definitions
+  RAG-->>ORC: Relevant passages + citations
+  ORC->>LLM: Structured prompt (schema, rules, few-shot)
+  LLM-->>ORC: SQL candidate + explanation
+  ORC->>GUARD: Parse and validate SQL
+  alt Unsafe or invalid
+    GUARD-->>ORC: Rejection reason
+    ORC->>LLM: Repair prompt (max 2 attempts)
+  else Valid
+    GUARD-->>ORC: Normalized SELECT with LIMIT
+    ORC->>RS: EXPLAIN, then execute as read-only role
+    RS-->>ORC: Result set (max 1000 rows)
+    ORC->>LLM: Summarize results and propose chart spec
+    LLM-->>ORC: Narrative + Vega-Lite spec
+    ORC->>AUD: Write audit record (user, SQL, tokens, latency)
+    ORC-->>API: Answer, SQL, table, chart, citations
+    API-->>UI: Render response
+    UI-->>User: Narrative, SQL, interactive chart
+  end

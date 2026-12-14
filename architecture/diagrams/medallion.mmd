@@ -1,0 +1,80 @@
+%%{init: {"flowchart": {"subGraphTitleMargin": {"top": 24, "bottom": 12}}}}%%
+flowchart TB
+  subgraph SOURCES["Sources"]
+    direction LR
+    S1["Orders CSV"]
+    S2["Customer JSON"]
+    S3["Product extracts"]
+    S4["Web events"]
+    S5["Returns"]
+  end
+
+  subgraph BRONZE["Bronze - immutable raw zone"]
+    direction LR
+    B1["S3 original files<br/>by source and entity"]
+    B2["_manifest.json<br/>checksum, schema version,<br/>idempotency key"]
+    B3["DynamoDB ingestion ledger"]
+  end
+
+  subgraph SILVER["Silver - trusted Parquet"]
+    direction LR
+    V1["Schema enforcement<br/>and type casting"]
+    V2["Deduplication<br/>on business keys"]
+    V3["Missing-value policy"]
+    V4["Data-quality rules"]
+    V5["Quarantine<br/>invalid rows + reasons"]
+    V6["Clean Parquet<br/>partitioned by date"]
+  end
+
+  subgraph GOLD["Gold - dimensional Iceberg"]
+    direction LR
+    D1["dim_customer<br/>SCD2"]
+    D2["dim_product<br/>SCD2"]
+    D3["dim_store"]
+    D4["dim_date"]
+    F1["fact_sales"]
+    F2["fact_returns"]
+    A1["agg_revenue_daily"]
+    A2["agg_customer_segment"]
+  end
+
+  subgraph SERVE["Serving"]
+    direction LR
+    R1["Redshift Serverless<br/>native star schema"]
+    R2["Redshift Spectrum<br/>external Iceberg"]
+    Q1["QuickSight<br/>dashboards"]
+    AI1["NL2SQL<br/>assistant"]
+    ML1["SageMaker<br/>features"]
+  end
+
+  S1 --> B1
+  S2 --> B1
+  S3 --> B1
+  S4 --> B1
+  S5 --> B1
+  B1 --> B2
+  B1 --> B3
+  B1 --> V1
+  V1 --> V2 --> V3 --> V4
+  V4 -->|valid| V6
+  V4 -->|invalid| V5
+  V6 --> D1
+  V6 --> D2
+  V6 --> D3
+  V6 --> D4
+  V6 --> F1
+  V6 --> F2
+  F1 --> A1
+  F1 --> A2
+  D1 --> R1
+  D2 --> R1
+  D3 --> R1
+  D4 --> R1
+  F1 --> R1
+  F2 --> R1
+  A1 --> R1
+  D1 --> R2
+  F1 --> R2
+  R1 --> Q1
+  R1 --> AI1
+  A2 --> ML1

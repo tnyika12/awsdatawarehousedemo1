@@ -1,0 +1,34 @@
+flowchart LR
+  DEV["Developer push or pull request"] --> GH["GitHub repository"]
+
+  subgraph CI["Continuous integration"]
+    L1["Ruff, mypy, ESLint, Prettier"]
+    T1["pytest unit and integration"]
+    T2["Vitest and build"]
+    TF["terraform fmt, validate, tflint"]
+    SEC["Bandit, pip-audit, npm audit,<br/>gitleaks, Checkov"]
+    ART["Build Lambda and Glue artifacts,<br/>frontend bundle"]
+  end
+
+  subgraph GATE["Quality gate"]
+    C1["Required checks pass"]
+    C2["Branch protection and review"]
+  end
+
+  subgraph CD["Continuous delivery"]
+    OIDC["GitHub OIDC to AWS IAM role"]
+    PLAN["terraform plan -out"]
+    DEVAPP["Apply dev automatically"]
+    STG["Deploy staging<br/>after merge to main"]
+    APPROVE["Manual approval<br/>GitHub Environment: production"]
+    PROD["Apply production"]
+  end
+
+  GH --> CI
+  CI --> GATE
+  GATE --> OIDC
+  OIDC --> PLAN
+  PLAN --> DEVAPP
+  DEVAPP --> STG
+  STG --> APPROVE
+  APPROVE --> PROD

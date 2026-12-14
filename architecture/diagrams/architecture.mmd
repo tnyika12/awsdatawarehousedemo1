@@ -1,0 +1,98 @@
+%%{init: {"flowchart": {"subGraphTitleMargin": {"top": 24, "bottom": 12}}}}%%
+flowchart TB
+  subgraph SRC["Data sources"]
+    F["CSV / JSON / Parquet"]
+    API["REST APIs"]
+    ODB["Operational databases"]
+    STR["Kinesis event streams"]
+  end
+
+  subgraph ING["Ingestion and orchestration"]
+    UPL["Upload API<br/>presigned S3"]
+    EVB["EventBridge and S3 events"]
+    LMB["Lambda ingestion<br/>validate and manifest"]
+    SFN["Step Functions<br/>retries, catch, DLQ"]
+  end
+
+  subgraph LAKE["S3 data lake - KMS and Lake Formation"]
+    BZ["Bronze<br/>immutable raw + manifests"]
+    SV["Silver<br/>clean Parquet + quarantine"]
+    GD["Gold<br/>Iceberg star schema"]
+  end
+
+  subgraph PROC["Processing and catalog"]
+    GLU["AWS Glue PySpark jobs"]
+    DQ["Data-quality engine"]
+    CAT["Glue Data Catalog"]
+  end
+
+  subgraph WH["Warehouse and BI"]
+    RS["Redshift Serverless"]
+    QS["QuickSight"]
+    AN["Python analytics"]
+  end
+
+  subgraph AI["AI platform"]
+    BR["Amazon Bedrock<br/>Claude + Titan embeddings"]
+    KB["Bedrock Knowledge Base"]
+    OSS["OpenSearch Serverless"]
+    SM["SageMaker<br/>forecast, segmentation, anomaly"]
+    NL["NL2SQL service<br/>SQL guard + executor"]
+  end
+
+  subgraph APP["Application"]
+    COG["Amazon Cognito"]
+    FAST["FastAPI backend"]
+    WEB["React dashboard"]
+  end
+
+  subgraph GOV["Security and observability"]
+    IAM["IAM, KMS and Lake Formation"]
+    SEC["Secrets Manager"]
+    CT["CloudTrail"]
+    CW["CloudWatch dashboards and alarms"]
+  end
+
+  F --> UPL
+  API --> LMB
+  ODB --> LMB
+  STR --> LMB
+  UPL --> BZ
+  LMB --> BZ
+  BZ --> EVB
+  EVB --> SFN
+  SFN --> GLU
+  GLU --> DQ
+  GLU --> SV
+  SV --> GLU
+  GLU --> GD
+  GLU --> CAT
+  CAT --> RS
+  GD --> RS
+  GD --> QS
+  RS --> QS
+  RS --> AN
+  CAT --> NL
+  GD --> KB
+  KB --> OSS
+  BR --> NL
+  KB --> NL
+  NL --> RS
+  SM --> RS
+  COG --> FAST
+  WEB --> FAST
+  FAST --> NL
+  FAST --> SFN
+  FAST --> RS
+  FAST --> SM
+  IAM -.-> GLU
+  IAM -.-> RS
+  IAM -.-> BR
+  IAM -.-> FAST
+  SEC -.-> FAST
+  SEC -.-> GLU
+  CT -.-> RS
+  CW -.-> SFN
+  CW -.-> RS
+  CW -.-> FAST
+  CW -.-> BR
