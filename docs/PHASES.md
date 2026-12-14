@@ -235,6 +235,7 @@ No live `terraform apply` was run: no AWS account credentials are configured in 
 | Check | Command | Result |
 |---|---|---|
 | Unit suite | `pytest --cov` | 100 passed |
+| Integration suite | `pytest tests/integration -m integration` | 2 passed (moto S3/DynamoDB/SQS) |
 | Lint | `ruff check .` | Passed |
 | Types | `mypy ... --explicit-package-bases` | Passed |
 | Security | `bandit -c bandit.yaml -r ...` | Passed (no open findings) |

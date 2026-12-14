@@ -1,30 +1,37 @@
 # Tests
 
-The test strategy follows a practical pyramid: many fast unit tests, a smaller set of AWS integration tests backed by `moto`, and a few end-to-end scenarios that require a deployed development environment.
+The suite follows a practical pyramid: a fast unit layer, a smaller AWS
+integration layer backed by `moto`, and a deployed-environment smoke-test target
+that is not run in CI. No real AWS credentials are required for the first two
+layers.
 
 ## Layout
 
 | Path | Type | Requirements |
 | --- | --- | --- |
-| `unit/` | Pure Python unit tests | None |
-| `integration/` | AWS service integration with moto | `moto`, localstack optional |
-| `ai/` | NL2SQL and RAG evaluation fixtures | Fake model by default; Bedrock optional |
-| `e2e/` | Deployed-environment smoke tests | AWS credentials, `E2E=1` |
-| `data/` | Deterministic fixtures and expected outputs | None |
+| `unit/` | Pure Python and contract tests with injected fakes | None |
+| `integration/` | Real S3, DynamoDB, and SQS clients under `moto` | `moto[aws]` |
+| `e2e/` | Reserved for deployed-environment smoke tests | AWS credentials, a deployed stack |
+
+The repository does not currently include an `e2e/` directory; deployed
+behaviour is exercised manually through the runbooks in `monitoring/runbooks.md`.
 
 ## Running
 
 ```bash
-pytest tests -m "not integration and not e2e"   # fast local suite
-pytest tests -m integration                     # moto-backed
-E2E=1 pytest tests/e2e                          # deployed environment
-pytest tests --cov --cov-report=html            # coverage report
+pytest -m "not integration"              # fast local and CI suite
+pytest tests/integration -m integration  # moto-backed AWS integration
+pytest --cov --cov-report=html           # coverage report
 ```
 
-Integration and end-to-end tests are skipped automatically when their prerequisites are absent, so a fresh clone always has a green default suite.
+The `e2e` marker is registered in `pyproject.toml` for future deployed smoke
+tests but no tests carry it yet.
 
 ## Conventions
 
 - Every test is deterministic: fixed seeds, frozen clocks, no live network.
 - AWS clients are injected, never constructed inside business logic.
-- Security tests include adversarial SQL and prompt-injection fixtures; a passing suite must show zero unsafe executions.
+- Security tests include adversarial SQL and prompt-injection fixtures; a
+  passing suite must show zero unsafe executions.
+- Integration tests use `moto` and a stub Step Functions client; they do not
+  contact AWS.
