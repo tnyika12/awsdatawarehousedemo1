@@ -1,0 +1,17 @@
+# Copy this file to terraform.tfvars and replace the bucket name with a
+# globally unique name. The bootstrap stack is applied once per AWS account
+# and region; all environment states share the bucket and lock table.
+
+project     = "nexus"
+environment = "dev"
+aws_region  = "us-east-1"
+
+# S3 bucket names must be globally unique and match the value used in
+# environments/<env>/backend.hcl. Replace the placeholder with your account ID.
+state_bucket_name = "nexus-terraform-state-REPLACE_WITH_ACCOUNT_ID"
+lock_table_name   = "nexus-terraform-locks"
+
+tags = {
+  Owner      = "data-platform"
+  CostCenter = "analytics"
+}

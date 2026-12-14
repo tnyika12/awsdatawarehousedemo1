@@ -1,0 +1,25 @@
+project     = "nexus"
+environment = "prod"
+aws_region  = "us-east-1"
+
+vpc_cidr             = "10.22.0.0/16"
+private_subnet_cidrs = ["10.22.10.0/24", "10.22.20.0/24", "10.22.30.0/24"]
+
+enable_nat_gateway         = false
+redshift_base_capacity     = 64
+redshift_max_capacity      = 256
+monthly_rpu_limit          = 1000
+monthly_budget_usd         = 1500
+log_retention_days         = 90
+manage_model_invocation_logging = true
+
+interface_endpoints = [
+  "kms", "secretsmanager", "logs", "monitoring", "sts", "glue", "redshift",
+  "redshift-data", "bedrock", "bedrock-agent", "bedrock-agent-runtime",
+  "bedrock-runtime", "sagemaker.api", "sagemaker.runtime", "ecr.api", "ecr.dkr",
+]
+
+alert_email          = "data-platform@example.com"
+frontend_urls        = ["https://nexus.example.com"]
+github_repo          = "tnyika12/nexus-ai-data-warehouse"
+create_github_oidc_role = true

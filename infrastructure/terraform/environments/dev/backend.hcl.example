@@ -1,0 +1,6 @@
+bucket         = "nexus-terraform-state-REPLACE_WITH_ACCOUNT_ID"
+key            = "env/dev/terraform.tfstate"
+region         = "us-east-1"
+encrypt        = true
+kms_key_id     = "alias/nexus-terraform-state"
+dynamodb_table = "nexus-terraform-locks"
