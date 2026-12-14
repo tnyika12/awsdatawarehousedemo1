@@ -1,0 +1,47 @@
+entity: customers
+table: silver.customers_clean
+description: Customer snapshot quality rules
+rules:
+  - id: CUS-001
+    name: customer_id_unique_per_snapshot
+    type: unique
+    columns: [customer_id, snapshot_date]
+    severity: critical
+    threshold: 1.0
+
+  - id: CUS-002
+    name: customer_id_required
+    type: not_null
+    column: customer_id
+    severity: critical
+    threshold: 1.0
+
+  - id: CUS-003
+    name: email_required
+    type: not_null
+    column: email
+    severity: high
+    threshold: 0.99
+
+  - id: CUS-004
+    name: email_format
+    type: regex
+    column: email
+    pattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+    severity: medium
+    threshold: 0.995
+
+  - id: CUS-005
+    name: loyalty_tier_accepted
+    type: accepted_values
+    column: loyalty_tier
+    values: [Bronze, Silver, Gold, Platinum]
+    severity: medium
+    threshold: 1.0
+
+  - id: CUS-006
+    name: signup_date_not_future
+    type: expression
+    expression: "signup_date <= current_date()"
+    severity: high
+    threshold: 1.0

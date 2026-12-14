@@ -1,0 +1,32 @@
+entity: web_events
+table: silver.web_events_clean
+description: Web analytics event quality rules
+rules:
+  - id: WEB-001
+    name: event_id_unique
+    type: unique
+    columns: [event_id]
+    severity: critical
+    threshold: 1.0
+
+  - id: WEB-002
+    name: session_id_required
+    type: not_null
+    column: session_id
+    severity: high
+    threshold: 1.0
+
+  - id: WEB-003
+    name: event_type_accepted
+    type: accepted_values
+    column: event_type
+    values: [page_view, product_view, add_to_cart, checkout_start, purchase]
+    severity: medium
+    threshold: 1.0
+
+  - id: WEB-004
+    name: event_timestamp_fresh
+    type: freshness
+    column: event_timestamp
+    max_age_days: 1
+    severity: medium

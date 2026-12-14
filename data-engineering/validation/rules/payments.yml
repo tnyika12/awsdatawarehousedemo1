@@ -1,0 +1,35 @@
+entity: payments
+table: silver.payments_clean
+description: Payment transaction quality rules
+rules:
+  - id: PAY-001
+    name: payment_id_unique
+    type: unique
+    columns: [payment_id]
+    severity: critical
+    threshold: 1.0
+
+  - id: PAY-002
+    name: amount_non_negative
+    type: range
+    column: amount
+    min: 0
+    severity: high
+    threshold: 1.0
+
+  - id: PAY-003
+    name: payment_status_accepted
+    type: accepted_values
+    column: payment_status
+    values: [captured, pending, failed, refunded]
+    severity: high
+    threshold: 1.0
+
+  - id: PAY-004
+    name: order_referential_integrity
+    type: referential_integrity
+    column: order_id
+    reference_table: silver.orders_clean
+    reference_column: order_id
+    severity: high
+    threshold: 0.999

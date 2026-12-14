@@ -1,0 +1,57 @@
+entity: order_items
+table: silver.order_items_clean
+description: Sales order line quality rules
+rules:
+  - id: OIT-001
+    name: order_item_id_unique
+    type: unique
+    columns: [order_item_id]
+    severity: critical
+    threshold: 1.0
+
+  - id: OIT-002
+    name: order_reference_required
+    type: not_null
+    column: order_id
+    severity: critical
+    threshold: 1.0
+
+  - id: OIT-003
+    name: product_reference_required
+    type: not_null
+    column: product_id
+    severity: high
+    threshold: 0.999
+
+  - id: OIT-004
+    name: quantity_positive
+    type: range
+    column: quantity
+    min: 1
+    max: 100
+    severity: high
+    threshold: 1.0
+
+  - id: OIT-005
+    name: line_total_non_negative
+    type: range
+    column: line_total
+    min: 0
+    severity: high
+    threshold: 1.0
+
+  - id: OIT-006
+    name: line_total_reconciles
+    type: expression
+    expression: "abs(line_total - (quantity * unit_price - discount_amount)) <= 0.01"
+    severity: high
+    threshold: 0.999
+
+  - id: OIT-007
+    name: order_referential_integrity
+    type: referential_integrity
+    column: order_id
+    reference_table: silver.orders_clean
+    reference_column: order_id
+    severity: critical
+    threshold: 1.0

@@ -1,0 +1,165 @@
+{
+  "Comment": "Nexus medallion pipeline: Bronze to Silver, data quality gate, Silver to Gold, Iceberg maintenance. Tokens such as __BRONZE_TO_SILVER_JOB__ are replaced by Terraform.",
+  "StartAt": "BronzeToSilver",
+  "States": {
+    "BronzeToSilver": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "__BRONZE_TO_SILVER_JOB__",
+        "Arguments": {
+          "--BATCH_ID.$": "$.batch_id",
+          "--ENTITIES.$": "$.entities",
+          "--MODE.$": "$.mode"
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["Glue.ConcurrentRunsExceededException", "States.TaskFailed"],
+          "IntervalSeconds": 30,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "NotifyFailure"
+        }
+      ],
+      "Next": "DataQuality"
+    },
+    "DataQuality": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "__DATA_QUALITY_JOB__",
+        "Arguments": {
+          "--BATCH_ID.$": "$.batch_id",
+          "--ENTITIES.$": "$.entities"
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["Glue.ConcurrentRunsExceededException"],
+          "IntervalSeconds": 30,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "NotifyFailure"
+        }
+      ],
+      "Next": "SilverToGold"
+    },
+    "SilverToGold": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "__SILVER_TO_GOLD_JOB__",
+        "Arguments": {
+          "--BATCH_ID.$": "$.batch_id",
+          "--ENTITIES.$": "$.entities"
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["Glue.ConcurrentRunsExceededException", "States.TaskFailed"],
+          "IntervalSeconds": 30,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "NotifyFailure"
+        }
+      ],
+      "Next": "WarehouseLoad"
+    },
+    "WarehouseLoad": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "__WAREHOUSE_LOAD_JOB__",
+        "Arguments": {
+          "--BATCH_ID.$": "$.batch_id"
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["Glue.ConcurrentRunsExceededException", "States.TaskFailed"],
+          "IntervalSeconds": 30,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "NotifyFailure"
+        }
+      ],
+      "Next": "IcebergMaintenance"
+    },
+    "IcebergMaintenance": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "__ICEBERG_MAINTENANCE_JOB__",
+        "Arguments": {
+          "--BATCH_ID.$": "$.batch_id"
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["Glue.ConcurrentRunsExceededException"],
+          "IntervalSeconds": 30,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "NotifyFailure"
+        }
+      ],
+      "Next": "NotifySuccess"
+    },
+    "NotifySuccess": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "__ALERT_TOPIC_ARN__",
+        "Subject": "Nexus pipeline succeeded",
+        "Message.$": "States.Format('Batch {} completed for {} ({}).', $.batch_id, $.entity, $.ingest_date)"
+      },
+      "End": true
+    },
+    "NotifyFailure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "__ALERT_TOPIC_ARN__",
+        "Subject": "Nexus pipeline failed",
+        "Message.$": "States.Format('Batch {} failed for {}. Error: {}', $.batch_id, $.entity, $.error.Cause)"
+      },
+      "Next": "Fail"
+    },
+    "Fail": {
+      "Type": "Fail",
+      "Error": "NexusPipelineFailed",
+      "Cause": "A medallion stage failed; see the execution history and CloudWatch logs."
+    }
+  }
+}

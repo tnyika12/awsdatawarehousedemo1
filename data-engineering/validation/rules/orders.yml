@@ -1,0 +1,77 @@
+entity: orders
+table: silver.orders_clean
+description: Sales order header quality rules
+rules:
+  - id: ORD-001
+    name: order_id_required
+    type: not_null
+    column: order_id
+    severity: critical
+    threshold: 1.0
+
+  - id: ORD-002
+    name: order_id_unique
+    type: unique
+    columns: [order_id]
+    severity: critical
+    threshold: 1.0
+
+  - id: ORD-003
+    name: customer_id_required
+    type: not_null
+    column: customer_id
+    severity: high
+    threshold: 0.995
+
+  - id: ORD-004
+    name: order_status_accepted
+    type: accepted_values
+    column: order_status
+    values: [completed, shipped, processing, cancelled, returned]
+    severity: high
+    threshold: 1.0
+
+  - id: ORD-005
+    name: channel_accepted
+    type: accepted_values
+    column: channel
+    values: [web, store, marketplace]
+    severity: medium
+    threshold: 1.0
+
+  - id: ORD-006
+    name: order_total_non_negative
+    type: range
+    column: order_total
+    min: 0
+    severity: high
+    threshold: 1.0
+
+  - id: ORD-007
+    name: order_total_reconciles
+    type: expression
+    expression: "abs(order_total - (subtotal + tax_amount + shipping_amount - discount_amount)) <= 0.02"
+    severity: high
+    threshold: 0.999
+
+  - id: ORD-008
+    name: order_date_fresh
+    type: freshness
+    column: order_date
+    max_age_days: 2
+    severity: medium
+
+  - id: ORD-009
+    name: order_volume_present
+    type: volume
+    min_rows: 1
+    severity: medium
+
+  - id: ORD-010
+    name: customer_referential_integrity
+    type: referential_integrity
+    column: customer_id
+    reference_table: gold.dim_customer
+    reference_column: customer_id
+    severity: high
+    threshold: 0.99

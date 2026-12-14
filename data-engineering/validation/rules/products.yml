@@ -1,0 +1,40 @@
+entity: products
+table: silver.products_clean
+description: Product snapshot quality rules
+rules:
+  - id: PRD-001
+    name: product_id_unique_per_snapshot
+    type: unique
+    columns: [product_id, snapshot_date]
+    severity: critical
+    threshold: 1.0
+
+  - id: PRD-002
+    name: list_price_non_negative
+    type: range
+    column: list_price
+    min: 0
+    severity: high
+    threshold: 1.0
+
+  - id: PRD-003
+    name: unit_cost_non_negative
+    type: range
+    column: unit_cost
+    min: 0
+    severity: high
+    threshold: 1.0
+
+  - id: PRD-004
+    name: margin_plausible
+    type: expression
+    expression: "list_price >= unit_cost * 0.5"
+    severity: medium
+    threshold: 0.98
+
+  - id: PRD-005
+    name: category_required
+    type: not_null
+    column: category
+    severity: medium
+    threshold: 1.0

@@ -1,0 +1,43 @@
+entity: returns
+table: silver.returns_clean
+description: Product return quality rules
+rules:
+  - id: RET-001
+    name: return_id_unique
+    type: unique
+    columns: [return_id]
+    severity: critical
+    threshold: 1.0
+
+  - id: RET-002
+    name: refund_non_negative
+    type: range
+    column: refund_amount
+    min: 0
+    severity: high
+    threshold: 1.0
+
+  - id: RET-003
+    name: quantity_positive
+    type: range
+    column: quantity_returned
+    min: 1
+    severity: high
+    threshold: 1.0
+
+  - id: RET-004
+    name: reason_accepted
+    type: accepted_values
+    column: reason_code
+    values: [size, damaged, not_as_described, changed_mind, late_delivery]
+    severity: medium
+    threshold: 1.0
+
+  - id: RET-005
+    name: order_referential_integrity
+    type: referential_integrity
+    column: order_id
+    reference_table: silver.orders_clean
+    reference_column: order_id
+    severity: high
+    threshold: 0.999
