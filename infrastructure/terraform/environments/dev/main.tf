@@ -1,5 +1,5 @@
 # =============================================================================
-# Nexus AI Data Warehouse — development environment
+# Nexus AI Data Warehouse — environment root
 # =============================================================================
 
 module "kms" {

@@ -90,7 +90,7 @@ variable "sqs_queue_arns" {
 
 variable "github_repo" {
   type        = string
-  description = "GitHub repository in owner/name form (for example, \"tnyika12/nexus-ai-data-warehouse\") allowed to assume the deployment role through OIDC. Required when create_github_oidc_role is true."
+  description = "GitHub repository in owner/name form (for example, \"tnyika12/awsdatawarehousedemo1\") allowed to assume the deployment role through OIDC. Required when create_github_oidc_role is true."
   default     = ""
 
   validation {

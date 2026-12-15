@@ -12,7 +12,7 @@ This log records what was actually built and validated in each phase. A phase is
 
 ### Delivered
 
-- Public GitHub repository `tnyika12/nexus-ai-data-warehouse` with MIT license, `.gitignore`, `.editorconfig`, and a developer `Makefile`.
+- Public GitHub repository `tnyika12/awsdatawarehousedemo1` with MIT license, `.gitignore`, `.editorconfig`, and a developer `Makefile`.
 - Professional README covering business context, architecture, layers, AI pipeline, repository layout, quick start, configuration, testing, security, cost, and roadmap.
 - Four Mermaid architecture diagrams rendered to PNG: platform, Medallion flow, AI assistant sequence, and CI/CD.
 - Architecture decision records: Medallion/Iceberg (0001), Redshift Serverless (0002), guarded NL2SQL (0003), modular Terraform (0004), plus an ADR template.
@@ -23,7 +23,7 @@ This log records what was actually built and validated in each phase. A phase is
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Repository exists and is public | `gh repo view tnyika12/nexus-ai-data-warehouse` | Pass |
+| Repository exists and is public | `gh repo view tnyika12/awsdatawarehousedemo1` | Pass |
 | Diagrams render | `manus-render-diagram <file>.mmd <file>.png` | Pass (4/4) |
 | Links resolve | Manual review of README and docs index | Pass |
 | No secrets committed | `gitleaks detect` | Pending CI (Phase 10) |

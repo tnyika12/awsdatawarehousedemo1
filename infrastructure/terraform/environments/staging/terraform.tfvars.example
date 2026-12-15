@@ -21,5 +21,5 @@ interface_endpoints = [
 
 alert_email          = ""
 frontend_urls        = ["https://staging.nexus.example.com"]
-github_repo          = "tnyika12/nexus-ai-data-warehouse"
+github_repo          = "tnyika12/awsdatawarehousedemo1"
 create_github_oidc_role = true

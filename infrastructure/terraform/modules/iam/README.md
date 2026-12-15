@@ -55,7 +55,7 @@ module "iam" {
   dynamodb_table_arns = module.dynamodb.table_arns
   sqs_queue_arns      = module.sqs.queue_arns
 
-  github_repo             = "tnyika12/nexus-ai-data-warehouse"
+  github_repo             = "tnyika12/awsdatawarehousedemo1"
   create_github_oidc_role = var.environment == "dev"
 
   tags = local.tags

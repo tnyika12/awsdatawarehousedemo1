@@ -29,5 +29,5 @@ interface_endpoints = [
 
 alert_email          = ""
 frontend_urls        = ["http://localhost:5173", "http://localhost:3000"]
-github_repo          = "tnyika12/nexus-ai-data-warehouse"
+github_repo          = "tnyika12/awsdatawarehousedemo1"
 create_github_oidc_role = true

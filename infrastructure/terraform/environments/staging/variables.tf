@@ -105,7 +105,7 @@ variable "monthly_budget_usd" {
 variable "github_repo" {
   description = "GitHub repository allowed to assume the deployment role (owner/name)."
   type        = string
-  default     = "tnyika12/nexus-ai-data-warehouse"
+  default     = "tnyika12/awsdatawarehousedemo1"
 }
 
 variable "create_github_oidc_role" {
