@@ -1,0 +1,1416 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index e545a2b..0e7a889 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows [Kee
+ 
+ ## [Unreleased]
+ 
++### Fixed
++
++- NL2SQL guard: PII columns could be read through `SELECT *`, self-named aliases, positional column renames, and CTE names that shadow a base table. Wildcards on base tables are now rejected and every column is resolved in its own scope.
++- Step Functions: upload, API, and manual runs now all send the fields the state machine reads, and Glue results no longer overwrite the batch details between states.
++- Gold dimensions use `customer_sk` and `product_sk`, matching the facts and the Redshift column order. The SCD2 insert no longer fails on ambiguous columns.
++- `stores` is loaded to Silver by default, and the Bronze-to-Silver job honours the entities and mode it is given.
++- Redshift loader: statements are sent separately through `BatchExecuteStatement`, and the load job no longer fails on import.
++- Redshift loader: all tables are swapped in one transaction without `TRUNCATE`.
++- A file whose workflow failed can be uploaded again instead of being skipped as a duplicate.
++
+ ### Added
+ 
+ - Repository foundation: README, MIT license, `.gitignore`, `.editorconfig`, Makefile, contributing and security policies.
+diff --git a/ai/semantic/catalog.py b/ai/semantic/catalog.py
+index 93f36ce..2b9102f 100644
+--- a/ai/semantic/catalog.py
++++ b/ai/semantic/catalog.py
+@@ -15,6 +15,7 @@ from pathlib import Path
+ import sqlglot
+ import yaml
+ from sqlglot import exp
++from sqlglot.optimizer.scope import Scope, traverse_scope
+ 
+ 
+ class CatalogError(ValueError):
+@@ -210,8 +211,9 @@ class SchemaCatalog:
+         statement = _single_statement(sql)
+         _reject_unsafe_nodes(statement)
+         _reject_denied_functions(statement)
+-        referenced_tables, alias_map = _collect_tables(statement, self)
+-        columns = _collect_columns(statement, referenced_tables, alias_map, self)
++        scopes = _query_scopes(statement)
++        referenced_tables = _collect_tables(scopes, self)
++        columns = _collect_columns(scopes, self)
+         guarded = _apply_row_limit(statement, max_rows)
+         return GuardedSQL(
+             sql=guarded,
+@@ -279,76 +281,144 @@ def _reject_denied_functions(statement: exp.Expression) -> None:
+             raise SQLValidationError(f"Function {name} is not allowed.")
+ 
+ 
+-def _collect_tables(statement: exp.Expression, catalog: SchemaCatalog) -> tuple[set[str], dict[str, str]]:
++def _query_scopes(statement: exp.Expression) -> list[Scope]:
++    try:
++        scopes = traverse_scope(statement)
++    except Exception as exc:
++        raise SQLValidationError(f"Generated SQL could not be resolved: {exc}") from exc
++    if not scopes:
++        raise SQLValidationError("The query does not reference an approved table.")
++    return scopes
++
++
++def _collect_tables(scopes: list[Scope], catalog: SchemaCatalog) -> set[str]:
++    """Return approved base tables, resolving CTE names per scope.
++
++    Resolving per scope matters: a CTE declared in one subquery must not make a
++    base table of the same name look like a CTE everywhere else.
++    """
+     referenced: set[str] = set()
+-    alias_map: dict[str, str] = {}
+-    cte_names = {cte.alias.lower() for cte in statement.find_all(exp.CTE) if cte.alias}
+-    for table in statement.find_all(exp.Table):
+-        name = table.name.lower()
+-        if name in cte_names:
+-            alias_map[name] = name
+-            if table.alias:
+-                alias_map[table.alias.lower()] = name
+-            continue
+-        if any(name.startswith(prefix) for prefix in DENIED_TABLE_PREFIXES):
+-            raise SQLValidationError(f"System table {name} is not allowed.")
+-        if name not in catalog.tables:
+-            raise SQLValidationError(f"Table {name} is not in the approved semantic layer.")
+-        referenced.add(name)
+-        alias_map[name] = name
+-        if table.alias:
+-            alias_map[table.alias.lower()] = name
++    for scope in scopes:
++        for source in scope.sources.values():
++            if not isinstance(source, exp.Table):
++                continue
++            name = source.name.lower()
++            if any(name.startswith(prefix) for prefix in DENIED_TABLE_PREFIXES):
++                raise SQLValidationError(f"System table {name} is not allowed.")
++            if name not in catalog.tables:
++                raise SQLValidationError(f"Table {name} is not in the approved semantic layer.")
++            if source.alias_column_names:
++                # "dim_customer AS c(a, b, c)" renames columns by position and
++                # would hide a PII column behind an approved name.
++                raise SQLValidationError(f"Column aliases on table {name} are not allowed.")
++            referenced.add(name)
+     if not referenced:
+         raise SQLValidationError("The query does not reference an approved table.")
+-    return referenced, alias_map
+-
+-
+-def _collect_columns(
+-    statement: exp.Expression,
+-    referenced: set[str],
+-    alias_map: dict[str, str],
+-    catalog: SchemaCatalog,
+-) -> set[str]:
+-    select_aliases = {
+-        alias.alias.lower()
+-        for select in statement.find_all(exp.Select)
+-        for projection in select.expressions
+-        for alias in projection.find_all(exp.Alias)
+-        if alias.alias
+-    }
++    return referenced
++
++
++def _collect_columns(scopes: list[Scope], catalog: SchemaCatalog) -> set[str]:
++    """Resolve every column to an approved, non-PII column or a checked subquery."""
+     columns: set[str] = set()
+-    for column in statement.find_all(exp.Column):
+-        name = column.name.lower()
+-        if not name or name == "*":
+-            continue
+-        qualifier = column.table.lower()
+-        if qualifier:
+-            table = alias_map.get(qualifier)
+-            if table is None:
+-                raise SQLValidationError(f"Unknown table alias or name: {qualifier}.")
+-            if table not in catalog.tables:
+-                # The qualifier is a CTE. Its inner query has already been
+-                # validated against approved base tables, so allow the output
+-                # column without pretending it is a catalog column.
+-                columns.add(f"{table}.{name}")
+-                continue
+-            if name not in catalog.tables[table].columns:
+-                raise SQLValidationError(f"Column {qualifier}.{name} is not approved.")
+-            if catalog.tables[table].columns[name].pii:
+-                raise SQLValidationError(f"Column {qualifier}.{name} is classified as PII and cannot be queried by the assistant.")
+-            columns.add(f"{table}.{name}")
+-            continue
+-        if name in select_aliases:
+-            continue
+-        matching = [table for table in referenced if name in catalog.tables[table].columns]
+-        if not matching:
+-            raise SQLValidationError(f"Column {name} is not approved in the referenced tables.")
+-        if any(catalog.tables[table].columns[name].pii for table in matching):
+-            raise SQLValidationError(f"Column {name} is classified as PII and cannot be queried by the assistant.")
+-        columns.update(f"{table}.{name}" for table in matching)
++    for scope in scopes:
++        for node in scope.walk():
++            if isinstance(node, exp.Star):
++                _check_star(node, scope)
++            elif isinstance(node, exp.Column) and not isinstance(node.this, exp.Star):
++                columns.add(_resolve_column(node, scope, catalog))
+     return columns
+ 
+ 
++def _check_star(star: exp.Star, scope: Scope) -> None:
++    """Reject wildcards that would expand to the columns of a base table."""
++    if isinstance(star.parent, exp.Count):
++        return
++    sources = _sources(scope)
++    if isinstance(star.parent, exp.Column):
++        qualifier = star.parent.table.lower()
++        if qualifier not in sources:
++            raise SQLValidationError(f"Unknown table alias or name: {qualifier}.")
++        expanded = [sources[qualifier]]
++    else:
++        expanded = list(sources.values())
++    for source in expanded:
++        if isinstance(source, exp.Table):
++            raise SQLValidationError(
++                f"SELECT * on table {source.name.lower()} is not allowed. List the approved columns instead."
++            )
++
++
++def _resolve_column(column: exp.Column, scope: Scope, catalog: SchemaCatalog) -> str:
++    name = column.name.lower()
++    qualifier = column.table.lower()
++    current: Scope | None = scope
++    while current is not None:
++        sources = _sources(current)
++        if qualifier:
++            if qualifier in sources:
++                source = sources[qualifier]
++                if not isinstance(source, exp.Table):
++                    # The subquery or CTE body is validated as its own scope.
++                    return f"{qualifier}.{name}"
++                table = source.name.lower()
++                if name not in catalog.tables[table].columns:
++                    raise SQLValidationError(f"Column {qualifier}.{name} is not approved.")
++                _reject_pii(catalog, table, name, f"{qualifier}.{name}")
++                return f"{table}.{name}"
++        else:
++            tables = [source.name.lower() for source in sources.values() if isinstance(source, exp.Table)]
++            matching = [table for table in tables if name in catalog.tables[table].columns]
++            # Check PII before aliases, so "email AS email" cannot hide the column.
++            for table in matching:
++                _reject_pii(catalog, table, name, name)
++            if matching:
++                return f"{matching[0]}.{name}"
++            for source_name, source in sources.items():
++                if isinstance(source, Scope) and name in _output_names(source):
++                    return f"{source_name}.{name}"
++            if current is scope and _may_use_select_alias(column, scope) and name in _output_names(scope):
++                return name
++        # Only a correlated subquery can see the columns of the query around it.
++        current = current.parent if current.is_subquery else None
++    if qualifier:
++        raise SQLValidationError(f"Unknown table alias or name: {qualifier}.")
++    raise SQLValidationError(f"Column {name} is not approved in the referenced tables.")
++
++
++def _sources(scope: Scope) -> dict[str, exp.Expression | Scope]:
++    """Sources in this scope's FROM and JOIN clauses, keyed by lower-case alias."""
++    return {name.lower(): source for name, (_, source) in scope.selected_sources.items()}
++
++
++def _reject_pii(catalog: SchemaCatalog, table: str, name: str, label: str) -> None:
++    if catalog.tables[table].columns[name].pii:
++        raise SQLValidationError(f"Column {label} is classified as PII and cannot be queried by the assistant.")
++
++
++def _may_use_select_alias(column: exp.Column, scope: Scope) -> bool:
++    """Allow output aliases in ORDER BY, GROUP BY, HAVING, and QUALIFY only."""
++    node: exp.Expression | None = column
++    while node is not None and node is not scope.expression:
++        if isinstance(node, (exp.Order, exp.Group, exp.Having, exp.Qualify)) and node.parent is scope.expression:
++            return True
++        node = node.parent
++    return False
++
++
++def _output_names(scope: Scope) -> set[str]:
++    """Return the column names a query exposes to the query around it."""
++    if scope.outer_columns:
++        return {name.lower() for name in scope.outer_columns}
++    if scope.union_scopes:
++        return _output_names(scope.union_scopes[0])
++    names = {name.lower() for name in scope.expression.named_selects if name != "*"}
++    if scope.expression.is_star:
++        for source in _sources(scope).values():
++            if isinstance(source, Scope):
++                names |= _output_names(source)
++    return names
++
++
+ def _apply_row_limit(statement: exp.Expression, max_rows: int) -> str:
+     if max_rows < 1:
+         raise SQLValidationError("max_rows must be positive.")
+diff --git a/data-engineering/ingestion/handler.py b/data-engineering/ingestion/handler.py
+index c36ab3c..00399ea 100644
+--- a/data-engineering/ingestion/handler.py
++++ b/data-engineering/ingestion/handler.py
+@@ -22,7 +22,7 @@ from typing import Any
+ 
+ import boto3
+ from botocore.exceptions import ClientError
+-from ledger import Ledger
++from ledger import Ledger, LedgerEntry
+ from manifest import (
+     build_manifest,
+     checksum_bytes,
+@@ -36,6 +36,8 @@ LOGGER = logging.getLogger("nexus.ingestion")
+ LOGGER.setLevel(os.getenv("LOG_LEVEL", "INFO"))
+ 
+ MAX_OBJECT_BYTES = int(os.getenv("MAX_OBJECT_BYTES", str(100 * 1024 * 1024)))
++ORDER_CHILD_ENTITIES = frozenset({"order_items", "payments", "returns"})
++FAILED_EXECUTION_STATUSES = frozenset({"FAILED", "TIMED_OUT", "ABORTED"})
+ EXECUTION_NAME_PATTERN = re.compile(r"[^a-zA-Z0-9_-]")
+ 
+ 
+@@ -176,7 +178,7 @@ def process_object(*, bucket: str, key: str, dependencies: Dependencies) -> dict
+     )
+     if not claimed:
+         existing = ledger.get(manifest.idempotency_key)
+-        if existing and existing.status in {"succeeded", "started"}:
++        if existing and not _can_restart(existing, ledger, manifest.record_count, dependencies.sfn):
+             return {
+                 "status": "duplicate",
+                 "execution_arn": existing.execution_arn,
+@@ -194,6 +196,43 @@ def process_object(*, bucket: str, key: str, dependencies: Dependencies) -> dict
+     return {"status": "started", "execution_arn": execution_arn, "batch_id": manifest.batch_id}
+ 
+ 
++def _can_restart(existing: LedgerEntry, ledger: Ledger, record_count: int, sfn: Any) -> bool:
++    """Decide whether an already-claimed object may start a new workflow.
++
++    The ledger only knows that a workflow started, so ask Step Functions how it
++    ended and record the answer. This also covers timeouts and aborts, which
++    never reach the state machine's own failure handler.
++    """
++    if existing.status == "succeeded":
++        return False
++    if existing.status != "started":
++        return True
++    try:
++        execution = sfn.describe_execution(executionArn=existing.execution_arn)
++    except ClientError as exc:
++        if exc.response.get("Error", {}).get("Code") == "ExecutionDoesNotExist":
++            # History expires after 90 days, long after any run has finished.
++            return False
++        raise
++    status = execution["status"]
++    if status == "SUCCEEDED":
++        ledger.mark_succeeded(existing.idempotency_key, record_count)
++        return False
++    if status not in FAILED_EXECUTION_STATUSES:
++        return False
++    error = str(execution.get("cause") or execution.get("error") or status)
++    return ledger.mark_execution_failed(existing.idempotency_key, existing.execution_arn, error)
++
++
++def entities_for(entity: str) -> str:
++    """Return the comma-separated entities the Glue jobs must process.
++
++    Order lines, payments, and returns take their date from orders, so orders
++    must be refreshed in the same run, and first.
++    """
++    return f"orders,{entity}" if entity in ORDER_CHILD_ENTITIES else entity
++
++
+ def start_workflow(
+     *,
+     manifest: Any,
+@@ -208,6 +247,7 @@ def start_workflow(
+         "manifest_key": manifest_key,
+         "source": manifest.source,
+         "entity": manifest.entity,
++        "entities": entities_for(manifest.entity),
+         "batch_id": manifest.batch_id,
+         "schema_version": manifest.schema_version,
+         "record_count": manifest.record_count,
+diff --git a/data-engineering/ingestion/ledger.py b/data-engineering/ingestion/ledger.py
+index b35bfa0..76b2c30 100644
+--- a/data-engineering/ingestion/ledger.py
++++ b/data-engineering/ingestion/ledger.py
+@@ -77,6 +77,33 @@ class Ledger:
+     def mark_failed(self, idempotency_key: str, error: str) -> None:
+         self._update(idempotency_key, status="failed", error=error[:1000])
+ 
++    def mark_execution_failed(self, idempotency_key: str, execution_arn: str, error: str) -> bool:
++        """Mark one failed execution. Returns False if another delivery got there first."""
++        try:
++            self.table.update_item(
++                Key={"idempotency_key": idempotency_key},
++                UpdateExpression="SET #status = :failed, #error = :error, #updated_at = :now",
++                ConditionExpression="#status = :started AND #execution_arn = :execution_arn",
++                ExpressionAttributeNames={
++                    "#status": "status",
++                    "#error": "error",
++                    "#updated_at": "updated_at",
++                    "#execution_arn": "execution_arn",
++                },
++                ExpressionAttributeValues={
++                    ":failed": "failed",
++                    ":started": "started",
++                    ":error": error[:1000],
++                    ":now": int(time.time()),
++                    ":execution_arn": execution_arn,
++                },
++            )
++            return True
++        except ClientError as exc:
++            if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
++                return False
++            raise
++
+     def mark_rejected(self, idempotency_key: str, error: str) -> None:
+         self._update(idempotency_key, status="rejected", error=error[:1000])
+ 
+diff --git a/data-engineering/orchestration/state_machines/medallion_pipeline.asl.json b/data-engineering/orchestration/state_machines/medallion_pipeline.asl.json
+index 26b1424..2cbe6ae 100644
+--- a/data-engineering/orchestration/state_machines/medallion_pipeline.asl.json
++++ b/data-engineering/orchestration/state_machines/medallion_pipeline.asl.json
+@@ -13,6 +13,7 @@
+           "--MODE.$": "$.mode"
+         }
+       },
++      "ResultPath": null,
+       "Retry": [
+         {
+           "ErrorEquals": ["Glue.ConcurrentRunsExceededException", "States.TaskFailed"],
+@@ -40,6 +41,7 @@
+           "--ENTITIES.$": "$.entities"
+         }
+       },
++      "ResultPath": null,
+       "Retry": [
+         {
+           "ErrorEquals": ["Glue.ConcurrentRunsExceededException"],
+@@ -67,6 +69,7 @@
+           "--ENTITIES.$": "$.entities"
+         }
+       },
++      "ResultPath": null,
+       "Retry": [
+         {
+           "ErrorEquals": ["Glue.ConcurrentRunsExceededException", "States.TaskFailed"],
+@@ -93,6 +96,7 @@
+           "--BATCH_ID.$": "$.batch_id"
+         }
+       },
++      "ResultPath": null,
+       "Retry": [
+         {
+           "ErrorEquals": ["Glue.ConcurrentRunsExceededException", "States.TaskFailed"],
+@@ -119,6 +123,7 @@
+           "--BATCH_ID.$": "$.batch_id"
+         }
+       },
++      "ResultPath": null,
+       "Retry": [
+         {
+           "ErrorEquals": ["Glue.ConcurrentRunsExceededException"],
+@@ -142,7 +147,7 @@
+       "Parameters": {
+         "TopicArn": "__ALERT_TOPIC_ARN__",
+         "Subject": "Nexus pipeline succeeded",
+-        "Message.$": "States.Format('Batch {} completed for {} ({}).', $.batch_id, $.entity, $.ingest_date)"
++        "Message.$": "States.Format('Batch {} completed for {}.', $.batch_id, $.entities)"
+       },
+       "End": true
+     },
+@@ -152,7 +157,7 @@
+       "Parameters": {
+         "TopicArn": "__ALERT_TOPIC_ARN__",
+         "Subject": "Nexus pipeline failed",
+-        "Message.$": "States.Format('Batch {} failed for {}. Error: {}', $.batch_id, $.entity, $.error.Cause)"
++        "Message.$": "States.Format('Batch {} failed for {}. Error: {}', $.batch_id, $.entities, $.error.Cause)"
+       },
+       "Next": "Fail"
+     },
+diff --git a/data-engineering/transformations/bronze_to_silver.py b/data-engineering/transformations/bronze_to_silver.py
+index 306980e..fce260d 100644
+--- a/data-engineering/transformations/bronze_to_silver.py
++++ b/data-engineering/transformations/bronze_to_silver.py
+@@ -8,13 +8,11 @@ prefix, and dynamically overwrites only the affected `event_date` partitions.
+ from __future__ import annotations
+ 
+ import json
+-import sys
+ from dataclasses import dataclass
+ from datetime import UTC, datetime
+ from typing import Any
+ 
+ import boto3
+-from awsglue.utils import getResolvedOptions
+ from common.cleaning import (
+     add_ingestion_metadata,
+     cast_columns,
+@@ -215,20 +213,9 @@ def process_entity(spark: Any, config: JobConfig, entity: str) -> dict[str, Any]
+ 
+ 
+ def main() -> None:
+-    args = getResolvedOptions(
+-        sys.argv,
+-        [
+-            "JOB_NAME",
+-            "ENV",
+-            "BRONZE_BUCKET",
+-            "SILVER_BUCKET",
+-            "GOLD_BUCKET",
+-            "GLUE_DATABASE",
+-            "ANALYTICS_DATABASE",
+-            "BATCH_ID",
+-        ],
+-    )
+-    config = JobConfig.from_args([f"--{key}={value}" for key, value in args.items()])
++    # getResolvedOptions drops arguments it is not told about, which silently
++    # discarded ENTITIES, INGEST_DATE, and MODE. JobConfig parses all of them.
++    config = JobConfig.from_args()
+     _, spark = get_glue_context(warehouse=f"s3://{config.gold_bucket}/")
+     reports = []
+     for entity in config.entities:
+diff --git a/data-engineering/transformations/common/config.py b/data-engineering/transformations/common/config.py
+index c7a0570..f03480e 100644
+--- a/data-engineering/transformations/common/config.py
++++ b/data-engineering/transformations/common/config.py
+@@ -32,9 +32,9 @@ class JobConfig:
+         parser.add_argument("--GLUE_DATABASE", required=True)
+         parser.add_argument("--ANALYTICS_DATABASE", required=True)
+         parser.add_argument("--BATCH_ID", required=True)
+-        parser.add_argument("--ENTITIES", default="orders,order_items,customers,products,payments,returns,web_events")
++        parser.add_argument("--ENTITIES", default="orders,order_items,customers,products,stores,payments,returns,web_events")
+         parser.add_argument("--INGEST_DATE", default="")
+-        parser.add_argument("--MODE", default="incremental", choices=["incremental", "backfill"])
++        parser.add_argument("--MODE", default="incremental", choices=["incremental", "backfill", "full", "replay"])
+         args, _ = parser.parse_known_args(argv if argv is not None else sys.argv[1:])
+         return cls(
+             job_name=args.JOB_NAME,
+diff --git a/data-engineering/transformations/common/scd.py b/data-engineering/transformations/common/scd.py
+index 93856bf..af0c260 100644
+--- a/data-engineering/transformations/common/scd.py
++++ b/data-engineering/transformations/common/scd.py
+@@ -23,6 +23,11 @@ class SCD2Table:
+     attribute_types: tuple[str, ...] = ()
+     snapshot_column: str = "snapshot_date"
+ 
++    @property
++    def surrogate_key(self) -> str:
++        """Version key name used by the facts and the warehouse: customer_id -> customer_sk."""
++        return f"{self.natural_key.removesuffix('_id')}_sk"
++
+     def type_for(self, attribute: str) -> str:
+         try:
+             index = self.attributes.index(attribute)
+@@ -42,8 +47,8 @@ def create_dimension_ddl(table: SCD2Table, table_format: str = "iceberg") -> str
+     )
+     return f"""
+ CREATE TABLE IF NOT EXISTS {table.name} (
++  {table.surrogate_key} STRING,
+   {table.natural_key} STRING,
+-  {table.natural_key}_sk STRING,
+   {attribute_columns},
+   valid_from DATE,
+   valid_to DATE,
+@@ -71,12 +76,13 @@ WHEN MATCHED AND target.attribute_hash <> source.attribute_hash THEN
+ 
+ 
+ def insert_new_versions_sql(table: SCD2Table, incoming_view: str = "incoming_dim") -> str:
+-    attributes = ", ".join(table.attributes)
++    # The target has the same column names, so every attribute needs its source.
++    attributes = ", ".join(f"source.{attribute}" for attribute in table.attributes)
+     return f"""
+ INSERT INTO {table.name}
+ SELECT
++  sha2(concat_ws('|', source.{table.natural_key}, CAST(source.{table.snapshot_column} AS STRING)), 256) AS {table.surrogate_key},
+   source.{table.natural_key},
+-  sha2(concat_ws('|', source.{table.natural_key}, CAST(source.{table.snapshot_column} AS STRING)), 256) AS {table.natural_key}_sk,
+   {attributes},
+   source.{table.snapshot_column} AS valid_from,
+   CAST(NULL AS DATE) AS valid_to,
+diff --git a/data-engineering/transformations/warehouse_load.py b/data-engineering/transformations/warehouse_load.py
+index fa7726d..915b335 100644
+--- a/data-engineering/transformations/warehouse_load.py
++++ b/data-engineering/transformations/warehouse_load.py
+@@ -11,7 +11,6 @@ from __future__ import annotations
+ import json
+ from datetime import UTC, datetime
+ 
+-from common.config import get_glue_context  # noqa: F401  (ensures shared packaging)
+ from warehouse.redshift_loader import LoadConfig, load_all
+ 
+ 
+diff --git a/data-engineering/warehouse/ddl/05_load_gold.sql b/data-engineering/warehouse/ddl/05_load_gold.sql
+index aa25908..7e92362 100644
+--- a/data-engineering/warehouse/ddl/05_load_gold.sql
++++ b/data-engineering/warehouse/ddl/05_load_gold.sql
+@@ -2,87 +2,90 @@
+ -- Replace __REDSHIFT_ROLE_ARN__ and __LAKE_BUCKET__ at render time.
+ -- The Gold job writes Parquet exports under gold_exports/ for COPY.
+ 
+-BEGIN;
+-
+-CREATE TABLE IF NOT EXISTS staging.dim_date (LIKE analytics.dim_date);
+-CREATE TABLE IF NOT EXISTS staging.dim_store (LIKE analytics.dim_store);
+-CREATE TABLE IF NOT EXISTS staging.dim_customer (LIKE analytics.dim_customer);
+-CREATE TABLE IF NOT EXISTS staging.dim_product (LIKE analytics.dim_product);
+-CREATE TABLE IF NOT EXISTS staging.fact_sales (LIKE analytics.fact_sales);
+-CREATE TABLE IF NOT EXISTS staging.fact_returns (LIKE analytics.fact_returns);
+-CREATE TABLE IF NOT EXISTS staging.agg_revenue_daily (LIKE analytics.agg_revenue_daily);
+-CREATE TABLE IF NOT EXISTS staging.agg_customer_segment (LIKE analytics.agg_customer_segment);
++-- TRUNCATE commits the transaction it runs in, so the swap uses DELETE.
+ 
+-TRUNCATE staging.dim_date;
++-- 1. Fill staging. Readers never see these tables.
++DROP TABLE IF EXISTS staging.dim_date;
++CREATE TABLE staging.dim_date (LIKE analytics.dim_date);
+ COPY staging.dim_date
+ FROM 's3://__LAKE_BUCKET__/gold_exports/dim_date/'
+ IAM_ROLE '__REDSHIFT_ROLE_ARN__'
+ FORMAT AS PARQUET;
+ 
+-TRUNCATE staging.dim_store;
++DROP TABLE IF EXISTS staging.dim_store;
++CREATE TABLE staging.dim_store (LIKE analytics.dim_store);
+ COPY staging.dim_store
+ FROM 's3://__LAKE_BUCKET__/gold_exports/dim_store/'
+ IAM_ROLE '__REDSHIFT_ROLE_ARN__'
+ FORMAT AS PARQUET;
+ 
+-TRUNCATE staging.dim_customer;
++DROP TABLE IF EXISTS staging.dim_customer;
++CREATE TABLE staging.dim_customer (LIKE analytics.dim_customer);
+ COPY staging.dim_customer
+ FROM 's3://__LAKE_BUCKET__/gold_exports/dim_customer/'
+ IAM_ROLE '__REDSHIFT_ROLE_ARN__'
+ FORMAT AS PARQUET;
+ 
+-TRUNCATE staging.dim_product;
++DROP TABLE IF EXISTS staging.dim_product;
++CREATE TABLE staging.dim_product (LIKE analytics.dim_product);
+ COPY staging.dim_product
+ FROM 's3://__LAKE_BUCKET__/gold_exports/dim_product/'
+ IAM_ROLE '__REDSHIFT_ROLE_ARN__'
+ FORMAT AS PARQUET;
+ 
+-TRUNCATE staging.fact_sales;
++DROP TABLE IF EXISTS staging.fact_sales;
++CREATE TABLE staging.fact_sales (LIKE analytics.fact_sales);
+ COPY staging.fact_sales
+ FROM 's3://__LAKE_BUCKET__/gold_exports/fact_sales/'
+ IAM_ROLE '__REDSHIFT_ROLE_ARN__'
+ FORMAT AS PARQUET;
+ 
+-TRUNCATE staging.fact_returns;
++DROP TABLE IF EXISTS staging.fact_returns;
++CREATE TABLE staging.fact_returns (LIKE analytics.fact_returns);
+ COPY staging.fact_returns
+ FROM 's3://__LAKE_BUCKET__/gold_exports/fact_returns/'
+ IAM_ROLE '__REDSHIFT_ROLE_ARN__'
+ FORMAT AS PARQUET;
+ 
+-TRUNCATE staging.agg_revenue_daily;
++DROP TABLE IF EXISTS staging.agg_revenue_daily;
++CREATE TABLE staging.agg_revenue_daily (LIKE analytics.agg_revenue_daily);
+ COPY staging.agg_revenue_daily
+ FROM 's3://__LAKE_BUCKET__/gold_exports/agg_revenue_daily/'
+ IAM_ROLE '__REDSHIFT_ROLE_ARN__'
+ FORMAT AS PARQUET;
+ 
+-TRUNCATE staging.agg_customer_segment;
++DROP TABLE IF EXISTS staging.agg_customer_segment;
++CREATE TABLE staging.agg_customer_segment (LIKE analytics.agg_customer_segment);
+ COPY staging.agg_customer_segment
+ FROM 's3://__LAKE_BUCKET__/gold_exports/agg_customer_segment/'
+ IAM_ROLE '__REDSHIFT_ROLE_ARN__'
+ FORMAT AS PARQUET;
+ 
+-TRUNCATE analytics.dim_date;
++-- 2. Replace every table in one transaction.
++BEGIN;
++
++DELETE FROM analytics.dim_date;
+ INSERT INTO analytics.dim_date SELECT * FROM staging.dim_date;
+ 
+-TRUNCATE analytics.dim_store;
++DELETE FROM analytics.dim_store;
+ INSERT INTO analytics.dim_store SELECT * FROM staging.dim_store;
+ 
+-TRUNCATE analytics.dim_customer;
++DELETE FROM analytics.dim_customer;
+ INSERT INTO analytics.dim_customer SELECT * FROM staging.dim_customer;
+ 
+-TRUNCATE analytics.dim_product;
++DELETE FROM analytics.dim_product;
+ INSERT INTO analytics.dim_product SELECT * FROM staging.dim_product;
+ 
+-TRUNCATE analytics.fact_sales;
++DELETE FROM analytics.fact_sales;
+ INSERT INTO analytics.fact_sales SELECT * FROM staging.fact_sales;
+ 
+-TRUNCATE analytics.fact_returns;
++DELETE FROM analytics.fact_returns;
+ INSERT INTO analytics.fact_returns SELECT * FROM staging.fact_returns;
+ 
+-TRUNCATE analytics.agg_revenue_daily;
++DELETE FROM analytics.agg_revenue_daily;
+ INSERT INTO analytics.agg_revenue_daily SELECT * FROM staging.agg_revenue_daily;
+ 
+-TRUNCATE analytics.agg_customer_segment;
++DELETE FROM analytics.agg_customer_segment;
+ INSERT INTO analytics.agg_customer_segment SELECT * FROM staging.agg_customer_segment;
+ 
+ COMMIT;
+diff --git a/data-engineering/warehouse/redshift_loader.py b/data-engineering/warehouse/redshift_loader.py
+index 957cea2..90c44d3 100644
+--- a/data-engineering/warehouse/redshift_loader.py
++++ b/data-engineering/warehouse/redshift_loader.py
+@@ -2,8 +2,8 @@
+ 
+ The loader is deliberately SQL-only: Gold tables are exported by the
+ Silver-to-Gold Glue job as Parquet under ``gold_exports/<table>/`` and copied
+-into the analytics schema. Each table is loaded in a transaction, so a failed
+-COPY cannot leave a partially visible mart.
++into staging tables. One transaction then replaces every analytics table, so a
++failed COPY cannot leave a partially loaded mart visible.
+ 
+ The module is used by the ``warehouse_load`` Glue job and by the local
+ ``scripts/init_warehouse.py`` helper.
+@@ -38,11 +38,11 @@ class LoadConfig:
+     batch_id: str = "manual"
+ 
+ 
+-def copy_sql(table: str, config: LoadConfig) -> str:
++def copy_sql(table: str, config: LoadConfig, *, schema: str = "staging") -> str:
+     """Return a full-refresh COPY for one Gold export."""
+     prefix = f"s3://{config.gold_bucket}/gold_exports/{table}/"
+     return f"""
+-COPY {config.analytics_schema}.{table}
++COPY {schema}.{table}
+ FROM '{prefix}'
+ IAM_ROLE '{config.iam_role_arn}'
+ FORMAT AS PARQUET
+@@ -50,37 +50,43 @@ STATUPDATE ON
+ """.strip()
+ 
+ 
+-def load_statements(config: LoadConfig) -> list[tuple[str, str]]:
+-    """Return ``(table, SQL)`` pairs in dependency-safe order.
++def stage_statements(table: str, config: LoadConfig) -> list[str]:
++    """Return the statements that rebuild one staging table from its Gold export."""
++    staging = f"staging.{table}"
++    return [
++        f"DROP TABLE IF EXISTS {staging}",
++        f"CREATE TABLE {staging} (LIKE {config.analytics_schema}.{table})",
++        copy_sql(table, config),
++    ]
+ 
+-    Each statement loads into a staging clone, then atomically swaps it into the
+-    analytics schema. Readers see either the previous complete snapshot or the
+-    new one, never a partially loaded table.
++
++def swap_statements(config: LoadConfig) -> list[str]:
++    """Return the statements that replace every analytics table from staging.
++
++    They must run as one transaction, so facts and dimensions always match.
++    DELETE is deliberate: Redshift commits the transaction when it runs
++    TRUNCATE, which would expose empty tables and make rollback impossible.
+     """
+     statements = []
+     for table in TABLES:
+-        staging = f"staging.{table}"
+-        sql = f"""
+-BEGIN;
+-CREATE TABLE IF NOT EXISTS {staging} (LIKE {config.analytics_schema}.{table});
+-TRUNCATE TABLE {staging};
+-{copy_sql(table, config).replace(f"{config.analytics_schema}.{table}", staging)}
+-TRUNCATE TABLE {config.analytics_schema}.{table};
+-INSERT INTO {config.analytics_schema}.{table} SELECT * FROM {staging};
+-COMMIT;
+-ANALYZE {config.analytics_schema}.{table};
+-""".strip()
+-        statements.append((table, sql))
++        target = f"{config.analytics_schema}.{table}"
++        statements += [f"DELETE FROM {target}", f"INSERT INTO {target} SELECT * FROM staging.{table}"]
+     return statements
+ 
+ 
+-def execute_sql(client: Any, config: LoadConfig, sql: str, *, poll_seconds: float = 1.0, timeout_seconds: int = 900) -> dict[str, Any]:
+-    """Execute one statement and wait for completion."""
+-    response = client.execute_statement(
++def execute_batch(
++    client: Any, config: LoadConfig, sqls: list[str], *, poll_seconds: float = 1.0, timeout_seconds: int = 900
++) -> dict[str, Any]:
++    """Run statements in one transaction and wait for completion.
++
++    ``ExecuteStatement`` accepts a single statement, so multi-statement work
++    goes through ``BatchExecuteStatement``, which commits or rolls back as one.
++    """
++    response = client.batch_execute_statement(
+         WorkgroupName=config.workgroup,
+         Database=config.database,
+         SecretArn=config.secret_arn,
+-        Sql=sql,
++        Sqls=sqls,
+         WithEvent=True,
+     )
+     statement_id = response["Id"]
+@@ -90,25 +96,33 @@ def execute_sql(client: Any, config: LoadConfig, sql: str, *, poll_seconds: floa
+         state = status.get("Status")
+         if state in {"FINISHED", "FAILED", "ABORTED"}:
+             if state != "FINISHED":
+-                raise RuntimeError(f"Redshift statement {statement_id} {state}: {status.get('Error', 'unknown error')}")
++                raise RuntimeError(f"Redshift batch {statement_id} {state}: {status.get('Error', 'unknown error')}")
+             return status
+         if time.monotonic() > deadline:
+             client.cancel_statement(Id=statement_id)
+-            raise TimeoutError(f"Redshift statement {statement_id} exceeded {timeout_seconds}s")
++            raise TimeoutError(f"Redshift batch {statement_id} exceeded {timeout_seconds}s")
+         time.sleep(poll_seconds)
+ 
+ 
+ def load_all(client: Any, config: LoadConfig) -> dict[str, Any]:
+-    """Load every Gold table and return a compact report."""
++    """Stage every Gold table, swap them in together, and return a compact report."""
+     report: dict[str, Any] = {"batch_id": config.batch_id, "workgroup": config.workgroup, "tables": {}}
+-    for table, sql in load_statements(config):
++    for table in TABLES:
+         started = time.perf_counter()
+-        status = execute_sql(client, config, sql)
++        status = execute_batch(client, config, stage_statements(table, config))
+         report["tables"][table] = {
+             "status": status.get("Status"),
+             "duration_ms": int((time.perf_counter() - started) * 1000),
+-            "rows": status.get("ResultRows", 0),
+         }
++
++    started = time.perf_counter()
++    swap = execute_batch(client, config, swap_statements(config))
++    report["swap_duration_ms"] = int((time.perf_counter() - started) * 1000)
++    inserts = swap.get("SubStatements", [])[1::2]
++    for table, insert in zip(TABLES, inserts, strict=False):
++        report["tables"][table]["rows"] = insert.get("ResultRows", 0)
++
++    execute_batch(client, config, [f"ANALYZE {config.analytics_schema}.{table}" for table in TABLES])
+     return report
+ 
+ 
+diff --git a/docs/03-data-flow.md b/docs/03-data-flow.md
+index 4cac3f8..a841178 100644
+--- a/docs/03-data-flow.md
++++ b/docs/03-data-flow.md
+@@ -48,7 +48,7 @@ The ingestion Lambda writes a sidecar `_manifest.json` next to the object:
+ }
+ ```
+ 
+-The ledger item uses `idempotency_key` as its partition key with a conditional write. If the key exists and the prior execution succeeded, the Lambda returns success without starting a duplicate workflow.
++The ledger item uses `idempotency_key` as its partition key with a conditional write. If the key exists, the Lambda asks Step Functions how the prior execution ended. A failed, timed-out, or aborted run is marked `failed` and the file is processed again. Otherwise the Lambda returns success without starting a duplicate workflow.
+ 
+ ### 3. Bronze → Silver
+ 
+diff --git a/docs/04-warehouse-design.md b/docs/04-warehouse-design.md
+index 896c423..1764c55 100644
+--- a/docs/04-warehouse-design.md
++++ b/docs/04-warehouse-design.md
+@@ -88,10 +88,11 @@ Redshift admin secret ARN from Terraform, calls `ExecuteStatement` through the
+ Data API, and polls until completion. No database password is placed in Glue
+ job arguments or Spark configuration.
+ 
+-Each table load is a transaction: create a staging clone, truncate it, `COPY`
+-the Parquet export, truncate the analytics table, insert from staging, commit,
+-then `ANALYZE`. Readers see the old snapshot or the new snapshot, never a
+-partially loaded table. The full-refresh pattern is appropriate because Gold
++Each Parquet export is first copied into a fresh staging table. When all eight
++have loaded, one transaction replaces every analytics table with `DELETE` and
++`INSERT`, then `ANALYZE` runs. Readers see the old snapshot or the new one, and
++facts always match their dimensions. The swap does not use `TRUNCATE`, because
++Redshift commits the transaction as soon as it runs. The full-refresh pattern is appropriate because Gold
+ exports are complete snapshots; a high-volume production variant would use
+ merge/upsert and change data capture.
+ 
+diff --git a/docs/security.md b/docs/security.md
+index 6d2654f..8018200 100644
+--- a/docs/security.md
++++ b/docs/security.md
+@@ -31,7 +31,7 @@ AWS IAM Identity Center; no human uses the application task role.
+ 
+ | Principal | Allowed | Explicitly not allowed |
+ | --- | --- | --- |
+-| Ingestion Lambda | Read Bronze, write manifests, DynamoDB ledger, SQS send, Step Functions start | Read PII columns, write Gold, modify IAM |
++| Ingestion Lambda | Read Bronze, write manifests, DynamoDB ledger, SQS send, Step Functions start and describe | Read PII columns, write Gold, modify IAM |
+ | Glue | Lake/artifacts read-write, Glue Catalog, Redshift Data API load, secret read | IAM changes, public bucket policy |
+ | Step Functions | Start Glue jobs, publish SNS | Direct data access |
+ | API task | Redshift Data API read, S3 presign, Step Functions describe, Bedrock invoke | Write warehouse tables, delete buckets |
+diff --git a/infrastructure/terraform/modules/iam/policies.tf b/infrastructure/terraform/modules/iam/policies.tf
+index e22cbec..0b587bf 100644
+--- a/infrastructure/terraform/modules/iam/policies.tf
++++ b/infrastructure/terraform/modules/iam/policies.tf
+@@ -137,6 +137,7 @@ data "aws_iam_policy_document" "glue" {
+     sid    = "RedshiftDataApiLoad"
+     effect = "Allow"
+     actions = [
++      "redshift-data:BatchExecuteStatement",
+       "redshift-data:CancelStatement",
+       "redshift-data:DescribeStatement",
+       "redshift-data:ExecuteStatement",
+@@ -228,6 +229,13 @@ data "aws_iam_policy_document" "ingest_lambda" {
+     resources = ["arn:${local.partition}:states:${var.region}:${var.account_id}:stateMachine:${local.name_prefix}-*"]
+   }
+ 
++  statement {
++    sid       = "CheckIngestionExecutions"
++    effect    = "Allow"
++    actions   = ["states:DescribeExecution"]
++    resources = ["arn:${local.partition}:states:${var.region}:${var.account_id}:execution:${local.name_prefix}-*:*"]
++  }
++
+   dynamic "statement" {
+     for_each = length(local.sqs_queue_arns) > 0 ? [1] : []
+ 
+diff --git a/scripts/run_pipeline.py b/scripts/run_pipeline.py
+index 55ab365..73f8a4c 100644
+--- a/scripts/run_pipeline.py
++++ b/scripts/run_pipeline.py
+@@ -24,6 +24,7 @@ from pathlib import Path
+ ENTITIES = [
+     "customers",
+     "products",
++    "stores",
+     "orders",
+     "order_items",
+     "payments",
+diff --git a/tests/integration/test_ingestion_aws.py b/tests/integration/test_ingestion_aws.py
+index d55c856..2704850 100644
+--- a/tests/integration/test_ingestion_aws.py
++++ b/tests/integration/test_ingestion_aws.py
+@@ -31,6 +31,10 @@ ORDERS_CSV = (
+ class StubStepFunctions:
+     def __init__(self) -> None:
+         self.calls: list[dict] = []
++        self.execution_status = "RUNNING"
++
++    def describe_execution(self, executionArn: str):
++        return {"executionArn": executionArn, "status": self.execution_status}
+ 
+     def start_execution(self, **kwargs):
+         self.calls.append(kwargs)
+@@ -94,3 +98,18 @@ def test_replaying_the_same_object_is_idempotent(aws_dependencies):
+     assert second["status"] == "duplicate"
+     assert second["execution_arn"] == first["execution_arn"]
+     assert len(sfn.calls) == 1
++
++
++def test_failed_workflow_can_be_retried_with_the_same_file(aws_dependencies):
++    dependencies, sfn = aws_dependencies
++    dependencies.s3.put_object(Bucket=BUCKET, Key=KEY, Body=ORDERS_CSV)
++
++    first = process_object(bucket=BUCKET, key=KEY, dependencies=dependencies)
++    sfn.execution_status = "FAILED"
++    second = process_object(bucket=BUCKET, key=KEY, dependencies=dependencies)
++
++    assert second["status"] == "started"
++    assert second["execution_arn"] != first["execution_arn"]
++    ledger = dependencies.dynamodb.Table(TABLE).get_item(Key={"idempotency_key": second["batch_id"]})["Item"]
++    assert ledger["status"] == "started"
++    assert ledger["attempts"] == 2
+diff --git a/tests/unit/test_etl_helpers.py b/tests/unit/test_etl_helpers.py
+index ddff0fe..f41d19b 100644
+--- a/tests/unit/test_etl_helpers.py
++++ b/tests/unit/test_etl_helpers.py
+@@ -1,7 +1,9 @@
+ from __future__ import annotations
+ 
+ import json
++import re
+ from pathlib import Path
++from types import SimpleNamespace
+ 
+ import pytest
+ from common.scd import (
+@@ -12,10 +14,14 @@ from common.scd import (
+     prepare_incoming_sql,
+ )
+ 
++from common.config import JobConfig
+ from dq_report import default_table, summarize
+-from run_pipeline import build_input
++from run_pipeline import ENTITIES, build_input
++from transformations import bronze_to_silver, silver_to_gold
+ from upload_to_bronze import discover_files
+ 
++WAREHOUSE = Path(__file__).resolve().parents[2] / "data-engineering" / "warehouse"
++
+ CUSTOMER = SCD2Table(
+     name="gold.dim_customer",
+     natural_key="customer_id",
+@@ -42,11 +48,61 @@ def test_scd2_sql_closes_changed_rows_and_guards_reinserts():
+     assert "NOT EXISTS" in insert_sql
+     assert "existing.valid_from = source.snapshot_date" in insert_sql
+     assert "sha2(concat_ws('|', source.customer_id" in insert_sql
++    assert "source.first_name, source.last_name, source.email, source.loyalty_tier," in insert_sql
+     prepared = prepare_incoming_sql(CUSTOMER)
+     assert "row_number() OVER" in prepared
+     assert "rn = 1" in prepared
+ 
+ 
++def redshift_columns(table: str) -> list[str]:
++    ddl = (WAREHOUSE / "ddl" / "01_dimensions.sql").read_text(encoding="utf-8")
++    body = re.search(rf"CREATE TABLE analytics\.{table} \((.*?)\n\)", ddl, re.DOTALL).group(1)
++    return [line.split()[0] for line in body.strip().splitlines() if not line.strip().startswith("PRIMARY")]
++
++
++@pytest.mark.parametrize(("table", "key"), [("dim_customer", "customer_sk"), ("dim_product", "product_sk")])
++def test_gold_dimensions_match_the_redshift_tables(table, key):
++    """Parquet COPY maps columns by position, so names and order must both match."""
++    statements = []
++    silver_to_gold.build_dimensions(SimpleNamespace(sql=statements.append), "gold")
++    create = next(sql for sql in statements if f"CREATE TABLE IF NOT EXISTS gold.{table} " in sql)
++    body = re.search(r"\((.*?)\n\)", create, re.DOTALL).group(1)
++    columns = [line.split()[0] for line in body.strip().splitlines()]
++    assert columns[0] == key
++    assert columns == redshift_columns(table)
++    insert = next(sql for sql in statements if f"INSERT INTO gold.{table}" in sql)
++    assert insert.index(f"AS {key},") < insert.index("source." + key.replace("_sk", "_id") + ",\n")
++
++
++def test_every_silver_table_gold_reads_is_processed_by_default():
++    argv = [f"--{name}=x" for name in (
++        "BRONZE_BUCKET", "SILVER_BUCKET", "GOLD_BUCKET", "GLUE_DATABASE", "ANALYTICS_DATABASE", "BATCH_ID"
++    )]
++    read = []
++    reader = SimpleNamespace(parquet=lambda path: SimpleNamespace(createOrReplaceTempView=read.append))
++    config = JobConfig.from_args(argv)
++    silver_to_gold.create_silver_views(SimpleNamespace(read=reader), config)
++    needed = {view.removeprefix("silver_") for view in read}
++    assert "stores" in needed
++    assert needed <= set(config.entities)
++    assert needed <= set(ENTITIES)
++    assert needed <= set(bronze_to_silver.ENTITIES)
++
++
++def test_bronze_to_silver_processes_the_requested_entities(monkeypatch):
++    processed = []
++    monkeypatch.setattr(bronze_to_silver, "get_glue_context", lambda **_: (None, None))
++    monkeypatch.setattr(
++        bronze_to_silver, "process_entity", lambda _, config, entity: processed.append((entity, config.mode)) or {}
++    )
++    monkeypatch.setattr("sys.argv", [
++        "job", "--BRONZE_BUCKET", "b", "--SILVER_BUCKET", "s", "--GOLD_BUCKET", "g", "--GLUE_DATABASE", "d",
++        "--ANALYTICS_DATABASE", "a", "--BATCH_ID", "1", "--ENTITIES", "orders,stores", "--MODE", "full",
++    ])
++    bronze_to_silver.main()
++    assert processed == [("orders", "full"), ("stores", "full")]
++
++
+ def test_scd2_unknown_attribute_defaults_to_string():
+     table = SCD2Table("dim", "id", ("name",))
+     assert table.type_for("name") == "STRING"
+diff --git a/tests/unit/test_ingestion_handler.py b/tests/unit/test_ingestion_handler.py
+index 8b0a975..5dc76e6 100644
+--- a/tests/unit/test_ingestion_handler.py
++++ b/tests/unit/test_ingestion_handler.py
+@@ -13,6 +13,7 @@ from handler import (
+     handle_event,
+     process_object,
+ )
++from ledger import Ledger
+ 
+ ORDERS_CSV = (
+     b"order_id,customer_id,store_id,order_date,order_status,channel,currency,subtotal,"
+@@ -69,8 +70,14 @@ class FakeTable:
+         UpdateExpression: str,
+         ExpressionAttributeValues: dict,
+         ExpressionAttributeNames: dict | None = None,
++        ConditionExpression: str | None = None,
+     ) -> None:
+         item = self.items.setdefault(Key["idempotency_key"], dict(Key))
++        for name, value in re.findall(r"(#\w+) = (:\w+)", ConditionExpression or ""):
++            if item.get((ExpressionAttributeNames or {})[name]) != ExpressionAttributeValues[value]:
++                raise ClientError(
++                    {"Error": {"Code": "ConditionalCheckFailedException", "Message": "changed"}}, "UpdateItem"
++                )
+         if UpdateExpression.startswith("ADD attempts"):
+             item["attempts"] = int(item.get("attempts", 0)) + int(ExpressionAttributeValues[":one"])
+         for name_placeholder, value_placeholder in re.findall(r"(#\w+) = (:\w+)", UpdateExpression):
+@@ -90,6 +97,12 @@ class FakeSFN:
+     def __init__(self, fail: bool = False) -> None:
+         self.calls: list[dict] = []
+         self.fail = fail
++        self.execution_status = "RUNNING"
++
++    def describe_execution(self, executionArn: str) -> dict:
++        if self.execution_status == "EXPIRED":
++            raise ClientError({"Error": {"Code": "ExecutionDoesNotExist", "Message": "gone"}}, "DescribeExecution")
++        return {"executionArn": executionArn, "status": self.execution_status}
+ 
+     def start_execution(self, **kwargs) -> dict:
+         if self.fail:
+@@ -147,6 +160,43 @@ def test_duplicate_object_is_idempotent(dependencies):
+     assert len(dependencies.sfn.calls) == 1
+ 
+ 
++@pytest.mark.parametrize("status", ["FAILED", "TIMED_OUT", "ABORTED"])
++def test_file_can_be_reloaded_after_its_workflow_failed(dependencies, status):
++    key = "bronze/oms/orders/ingest_date=2026-12-01/orders_2026-12-01.csv"
++    _put_object(dependencies, key)
++    first = process_object(bucket="nexus-dev-lake-123456789012", key=key, dependencies=dependencies)
++    dependencies.sfn.execution_status = status
++    second = process_object(bucket="nexus-dev-lake-123456789012", key=key, dependencies=dependencies)
++    assert second["status"] == "started"
++    assert second["execution_arn"] != first["execution_arn"]
++    item = dependencies.dynamodb.table.items[second["batch_id"]]
++    assert item["status"] == "started"
++    assert item["attempts"] == 2
++
++
++@pytest.mark.parametrize(
++    ("status", "recorded"), [("RUNNING", "started"), ("SUCCEEDED", "succeeded"), ("EXPIRED", "started")]
++)
++def test_file_is_still_a_duplicate_unless_its_workflow_failed(dependencies, status, recorded):
++    key = "bronze/oms/orders/ingest_date=2026-12-01/orders_2026-12-01.csv"
++    _put_object(dependencies, key)
++    process_object(bucket="nexus-dev-lake-123456789012", key=key, dependencies=dependencies)
++    dependencies.sfn.execution_status = status
++    result = process_object(bucket="nexus-dev-lake-123456789012", key=key, dependencies=dependencies)
++    assert result["status"] == "duplicate"
++    assert len(dependencies.sfn.calls) == 1
++    assert dependencies.dynamodb.table.items[result["batch_id"]]["status"] == recorded
++
++
++def test_only_one_delivery_can_restart_a_failed_execution(dependencies):
++    key = "bronze/oms/orders/ingest_date=2026-12-01/orders_2026-12-01.csv"
++    _put_object(dependencies, key)
++    result = process_object(bucket="nexus-dev-lake-123456789012", key=key, dependencies=dependencies)
++    ledger = Ledger(dependencies.dynamodb.table)
++    assert ledger.mark_execution_failed(result["batch_id"], result["execution_arn"], "boom")
++    assert not ledger.mark_execution_failed(result["batch_id"], result["execution_arn"], "boom")
++
++
+ def test_missing_contract_column_is_permanent(dependencies):
+     key = "bronze/oms/orders/ingest_date=2026-12-01/orders_bad.csv"
+     _put_object(dependencies, key, b"order_id,customer_id\nORD-202612-000001,CUS-0000001\n")
+diff --git a/tests/unit/test_nl2sql_guard.py b/tests/unit/test_nl2sql_guard.py
+index 8182335..34df4dd 100644
+--- a/tests/unit/test_nl2sql_guard.py
++++ b/tests/unit/test_nl2sql_guard.py
+@@ -53,6 +53,61 @@ def test_unsafe_or_unknown_sql_is_rejected(catalog: SchemaCatalog, sql: str):
+         catalog.validate_sql(sql)
+ 
+ 
++@pytest.mark.parametrize(
++    "sql",
++    [
++        # Wildcards expand to PII columns that never appear in the SQL text.
++        "SELECT * FROM dim_customer",
++        "SELECT c.* FROM dim_customer c",
++        "SELECT f.order_id, c.* FROM fact_sales f JOIN dim_customer c ON f.customer_sk = c.customer_sk",
++        "WITH x AS (SELECT * FROM dim_customer) SELECT x.email FROM x",
++        "SELECT t.email FROM (SELECT * FROM dim_customer) t",
++        "SELECT loyalty_tier FROM dim_customer UNION ALL SELECT * FROM dim_customer",
++        # An alias must not hide the column it is defined from.
++        "SELECT email AS email FROM dim_customer",
++        "SELECT email AS contact, contact AS email FROM dim_customer",
++        "SELECT loyalty_tier AS email, email AS contact FROM dim_customer",
++        "SELECT UPPER(email) AS email FROM dim_customer",
++        "SELECT attribute_hash AS attribute_hash FROM dim_customer",
++        # PII outside the select list still leaks through filters and ordering.
++        "SELECT loyalty_tier FROM dim_customer WHERE email LIKE 'a%'",
++        "SELECT loyalty_tier AS email FROM dim_customer ORDER BY email",
++        # Positional renames hide PII behind an approved name.
++        "SELECT loyalty_tier FROM dim_customer AS c(a, b, loyalty_tier)",
++        # A CTE name must not turn a base table elsewhere into a trusted source.
++        "WITH dim_customer AS (SELECT * FROM dim_customer) SELECT email FROM dim_customer",
++        "SELECT c.email FROM dim_customer c WHERE EXISTS "
++        "(WITH dim_customer AS (SELECT region FROM dim_store) SELECT region FROM dim_customer)",
++        "SELECT s.region FROM dim_store s WHERE EXISTS (SELECT 1 FROM dim_customer c WHERE c.email = s.region)",
++        "SELECT (SELECT MAX(email) FROM dim_customer) AS top FROM dim_store",
++        'SELECT "EMAIL" AS e FROM dim_customer',
++    ],
++)
++def test_pii_cannot_be_reached_indirectly(catalog: SchemaCatalog, sql: str):
++    with pytest.raises(SQLValidationError):
++        catalog.validate_sql(sql)
++
++
++@pytest.mark.parametrize(
++    "sql",
++    [
++        "SELECT COUNT(*) AS customers FROM dim_customer WHERE is_current",
++        "SELECT loyalty_tier, COUNT(*) AS n FROM dim_customer GROUP BY loyalty_tier HAVING COUNT(*) > 5 ORDER BY n DESC",
++        "WITH r AS (SELECT region FROM dim_store) SELECT * FROM r",
++        "WITH a AS (SELECT region AS zone FROM dim_store), b AS (SELECT * FROM a) SELECT zone FROM b",
++        "WITH m(month, revenue) AS (SELECT order_date, SUM(line_total) FROM fact_sales GROUP BY order_date) "
++        "SELECT month, revenue FROM m",
++        "SELECT t.tier, t.n FROM (SELECT loyalty_tier AS tier, COUNT(*) AS n FROM dim_customer GROUP BY 1) t",
++        "SELECT region FROM dim_store s WHERE EXISTS (SELECT 1 FROM fact_sales f WHERE f.store_sk = s.store_sk)",
++        "SELECT channel, revenue, RANK() OVER (ORDER BY revenue DESC) AS position FROM "
++        "(SELECT channel, SUM(line_total) AS revenue FROM fact_sales GROUP BY channel) c ORDER BY position",
++        "SELECT region FROM dim_store UNION SELECT city FROM dim_customer",
++    ],
++)
++def test_ordinary_analytics_queries_are_still_allowed(catalog: SchemaCatalog, sql: str):
++    assert "LIMIT 500" in catalog.validate_sql(sql).sql
++
++
+ def test_cte_built_from_approved_tables_is_allowed(catalog: SchemaCatalog):
+     guarded = catalog.validate_sql(
+         "WITH monthly AS (SELECT date_trunc('month', order_date) AS month, SUM(line_total) AS revenue "
+diff --git a/tests/unit/test_state_machine.py b/tests/unit/test_state_machine.py
+index c83f97e..0f8e152 100644
+--- a/tests/unit/test_state_machine.py
++++ b/tests/unit/test_state_machine.py
+@@ -3,7 +3,15 @@
+ from __future__ import annotations
+ 
+ import json
++import re
+ from pathlib import Path
++from types import SimpleNamespace
++
++import pytest
++from handler import start_workflow
++
++from app.services.pipelines import PipelineService
++from run_pipeline import build_input
+ 
+ ASL_PATH = (
+     Path(__file__).resolve().parents[2]
+@@ -53,3 +61,89 @@ def test_glue_tasks_have_retry_and_catch_blocks() -> None:
+     for task in glue_tasks:
+         assert task.get("Retry")
+         assert task.get("Catch")
++
++
++class RecordingStepFunctions:
++    def start_execution(self, **kwargs) -> dict:
++        self.input = json.loads(kwargs["input"])
++        return {"executionArn": "arn:execution"}
++
++
++def upload_input(entity: str = "orders") -> dict:
++    sfn = RecordingStepFunctions()
++    manifest = SimpleNamespace(
++        object_key=f"bronze/oms/{entity}/ingest_date=2026-12-01/file.csv",
++        source="oms",
++        entity=entity,
++        batch_id="batch-1",
++        schema_version="1.0.0",
++        record_count=1,
++    )
++    start_workflow(
++        manifest=manifest,
++        manifest_key="manifest",
++        bucket="lake",
++        dependencies=SimpleNamespace(sfn=sfn, state_machine_arn="arn"),
++    )
++    return sfn.input
++
++
++def api_input() -> dict:
++    sfn = RecordingStepFunctions()
++    PipelineService("arn", sfn=sfn, glue=object()).start("batch-1", ["orders"])
++    return sfn.input
++
++
++def resolve(path: str, data: dict) -> object:
++    value: object = data
++    for part in path.removeprefix("$.").split("."):
++        assert isinstance(value, dict) and part in value, f"{path} is missing from the state input"
++        value = value[part]
++    return value
++
++
++def run(payload: dict, *, fail_at: str = "") -> list[str]:
++    """Walk the definition the way Step Functions does, resolving every input path."""
++    definition = load_definition()
++    name, data, visited = definition["StartAt"], dict(payload), []
++    while True:
++        state = definition["States"][name]
++        visited.append(name)
++
++        def check(value: object, data: dict = data) -> None:
++            if isinstance(value, dict):
++                for key, item in value.items():
++                    if key.endswith(".$"):
++                        for path in re.findall(r"\$(?:\.\w+)+", item):
++                            resolve(path, data)
++                    else:
++                        check(item)
++
++        check(state.get("Parameters", {}))
++        if name == fail_at:
++            data = {**data, "error": {"Error": "States.TaskFailed", "Cause": "boom"}}
++            name = state["Catch"][0]["Next"]
++            continue
++        if state.get("End") or state["Type"] == "Fail":
++            return visited
++        if state["Type"] == "Task" and "ResultPath" not in state:
++            data = {"Id": "jr_1", "JobRunState": "SUCCEEDED"}  # the result replaces the input
++        name = state["Next"]
++
++
++@pytest.mark.parametrize(
++    "payload",
++    [upload_input(), api_input(), build_input(entities=["orders"], mode="full", batch_id="batch-1")],
++    ids=["upload", "api", "manual"],
++)
++def test_every_caller_sends_what_every_state_reads(payload: dict) -> None:
++    assert run(payload)[-1] == "NotifySuccess"
++    glue = [name for name, state in load_definition()["States"].items() if "glue" in state.get("Resource", "")]
++    assert len(glue) == 5
++    for state in glue:
++        assert run(payload, fail_at=state)[-2:] == ["NotifyFailure", "Fail"]
++
++
++def test_order_children_are_processed_after_orders() -> None:
++    assert upload_input("order_items")["entities"] == "orders,order_items"
++    assert upload_input("customers")["entities"] == "customers"
+diff --git a/tests/unit/test_warehouse_loader.py b/tests/unit/test_warehouse_loader.py
+index 900e8fa..80ef929 100644
+--- a/tests/unit/test_warehouse_loader.py
++++ b/tests/unit/test_warehouse_loader.py
+@@ -1,7 +1,19 @@
+ from __future__ import annotations
+ 
+-from init_warehouse import split_statements
+-from warehouse.redshift_loader import LoadConfig, copy_sql, load_all, load_statements
++import importlib
++
++import pytest
++import sqlglot
++
++from init_warehouse import DDL_DIR, split_statements
++from warehouse.redshift_loader import (
++    TABLES,
++    LoadConfig,
++    copy_sql,
++    load_all,
++    stage_statements,
++    swap_statements,
++)
+ 
+ CONFIG = LoadConfig(
+     workgroup="nexus-dev-wg",
+@@ -14,17 +26,26 @@ CONFIG = LoadConfig(
+ 
+ 
+ class FakeDataApi:
+-    def __init__(self) -> None:
+-        self.statements: list[str] = []
+-        self.counter = 0
++    """Mimics the Data API rule that ExecuteStatement takes one statement only."""
++
++    def __init__(self, fail_on: str = "") -> None:
++        self.batches: list[list[str]] = []
++        self.fail_on = fail_on
+ 
+-    def execute_statement(self, **kwargs):
+-        self.statements.append(kwargs["Sql"])
+-        self.counter += 1
+-        return {"Id": f"stmt-{self.counter}"}
++    def batch_execute_statement(self, **kwargs):
++        sqls = kwargs["Sqls"]
++        assert 1 <= len(sqls) <= 64
++        for sql in sqls:
++            assert len(split_statements(sql)) == 1
++            assert len(sqlglot.parse(sql, read="redshift")) == 1
++        self.batches.append(sqls)
++        return {"Id": str(len(self.batches) - 1)}
+ 
+     def describe_statement(self, Id: str):
+-        return {"Status": "FINISHED", "ResultRows": 10}
++        sqls = self.batches[int(Id)]
++        if self.fail_on and any(self.fail_on in sql for sql in sqls):
++            return {"Status": "FAILED", "Error": "bad file"}
++        return {"Status": "FINISHED", "SubStatements": [{"ResultRows": 10} for _ in sqls]}
+ 
+     def cancel_statement(self, Id: str):
+         return {}
+@@ -32,40 +53,56 @@ class FakeDataApi:
+ 
+ def test_copy_sql_uses_parquet_and_iam_role():
+     sql = copy_sql("fact_sales", CONFIG)
+-    assert "COPY analytics.fact_sales" in sql
++    assert "COPY staging.fact_sales" in sql
+     assert "s3://nexus-dev-lake-123456789012/gold_exports/fact_sales/" in sql
+     assert "FORMAT AS PARQUET" in sql
+     assert CONFIG.iam_role_arn in sql
+ 
+ 
+-def test_load_statements_use_staging_and_atomic_swap():
+-    statements = dict(load_statements(CONFIG))
+-    assert set(statements) == {
+-        "dim_date",
+-        "dim_store",
+-        "dim_customer",
+-        "dim_product",
+-        "fact_sales",
+-        "fact_returns",
+-        "agg_revenue_daily",
+-        "agg_customer_segment",
+-    }
+-    sales = statements["fact_sales"]
+-    assert "CREATE TABLE IF NOT EXISTS staging.fact_sales" in sales
+-    assert "COPY staging.fact_sales" in sales
+-    assert "TRUNCATE TABLE analytics.fact_sales" in sales
+-    assert "INSERT INTO analytics.fact_sales SELECT * FROM staging.fact_sales" in sales
+-    assert "BEGIN;" in sales and "COMMIT;" in sales
+-
+-
+-def test_load_all_executes_every_table_and_reports():
++def test_copy_is_its_own_statement():
++    statements = stage_statements("fact_sales", CONFIG)
++    assert [sql.split()[0] for sql in statements] == ["DROP", "CREATE", "COPY"]
++
++
++def test_all_tables_are_swapped_in_one_transaction_without_truncate():
+     client = FakeDataApi()
+-    report = load_all(client, CONFIG)
+-    assert len(client.statements) == 8
+-    assert all(item["status"] == "FINISHED" for item in report["tables"].values())
++    load_all(client, CONFIG)
++    swaps = [batch for batch in client.batches if any("INSERT INTO analytics." in sql for sql in batch)]
++    assert len(swaps) == 1
++    assert swaps[0] == swap_statements(CONFIG)
++    for table in TABLES:
++        delete = swaps[0].index(f"DELETE FROM analytics.{table}")
++        assert swaps[0][delete + 1] == f"INSERT INTO analytics.{table} SELECT * FROM staging.{table}"
++    # TRUNCATE commits immediately in Redshift, which would break the swap.
++    assert not any("TRUNCATE" in sql.upper() for batch in client.batches for sql in batch)
++
++
++def test_failed_copy_leaves_analytics_tables_untouched():
++    client = FakeDataApi(fail_on="COPY staging.fact_returns")
++    with pytest.raises(RuntimeError, match="bad file"):
++        load_all(client, CONFIG)
++    assert not any(" analytics." in sql and "LIKE" not in sql for batch in client.batches for sql in batch)
++
++
++def test_load_all_reports_every_table():
++    report = load_all(FakeDataApi(), CONFIG)
++    assert set(report["tables"]) == set(TABLES)
++    assert all(item["status"] == "FINISHED" and item["rows"] == 10 for item in report["tables"].values())
+     assert report["batch_id"] == "batch-1"
+ 
+ 
++def test_reference_load_script_swaps_without_truncate():
++    sql = (DDL_DIR / "05_load_gold.sql").read_text(encoding="utf-8")
++    code = "\n".join(line for line in sql.splitlines() if not line.startswith("--"))
++    assert "TRUNCATE" not in code
++    swap = code[code.index("BEGIN;") : code.index("COMMIT;")]
++    assert all(f"DELETE FROM analytics.{table};" in swap for table in TABLES)
++
++
++def test_warehouse_load_job_imports():
++    importlib.import_module("transformations.warehouse_load")
++
++
+ def test_split_statements_preserves_dollar_quoted_procedure():
+     sql = """
+ CREATE TABLE x (id INT);
